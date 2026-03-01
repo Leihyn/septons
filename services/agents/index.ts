@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { orchestrator } from './core/orchestrator';
 
 // ── Agent imports (uncommented as each phase completes) ──────────────────
-// import { MarketScout }        from './agents/market-scout';
+import { MarketScout }         from './agents/market-scout';
 // import { AutonomousTrader }   from './agents/autonomous-trader';
 // import { PortfolioManager }   from './agents/portfolio-manager';
 // import { IntelligenceAdvisor } from './agents/intelligence-advisor';
@@ -26,23 +26,22 @@ async function main(): Promise<void> {
     console.error(`[Septons] Agent "${name}" reported an error:`, error);
   });
 
-  // ── Agent registration (filled in per phase) ──────────────────────────
-  //
-  // Phase 3 — Market Scout (cron every 15 min):
-  // const scout = new MarketScout();
-  // orchestrator.schedule('market-scout', '*/15 * * * *', () => scout.tick());
-  //
+  // ── Agent registration ────────────────────────────────────────────────
+
+  // Phase 3 — Market Scout
+  const scout = new MarketScout();
+  orchestrator.schedule('market-scout', '*/15 * * * *', () => scout.tick());
+
   // Phase 4 — Autonomous Trader (reacts to new signals):
   // const trader = new AutonomousTrader();
   // orchestrator.on('signal:new', signal => void trader.onSignal(signal));
-  //
+
   // Phase 5 — Portfolio Manager (reacts to new signals + daily rebalance):
   // const portfolio = new PortfolioManager();
   // orchestrator.on('signal:new', signal => void portfolio.onSignal(signal));
   // orchestrator.schedule('portfolio-rebalance', '0 0 * * *', () => portfolio.rebalanceAll());
-  //
-  // Phase 6 — Intelligence Advisor (request-driven via API, no cron needed):
-  // IntelligenceAdvisor is stateless — instantiated per request in the API route.
+
+  // Phase 6 — Intelligence Advisor is stateless — instantiated per API request.
 
   // ── Health endpoint ──────────────────────────────────────────────────
   orchestrator.startHealthServer(Number(process.env.HEALTH_PORT) ?? 3001);
