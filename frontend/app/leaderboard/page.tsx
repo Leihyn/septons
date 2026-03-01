@@ -45,6 +45,7 @@ import {
   Crown,
   Radio,
   FlaskConical,
+  Brain,
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { UserDetailModal } from '@/components/UserDetailModal';
@@ -130,6 +131,18 @@ export default function LeaderboardPage() {
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
   const [selectedUser, setSelectedUser] = useState<LeaderboardEntry | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  // Fetch autonomous agent wallet address to badge its leaderboard entry
+  const { data: agentStats } = useQuery({
+    queryKey: ['agent-autonomous-stats'],
+    queryFn: async () => {
+      const res = await fetch('/api/agent/autonomous-stats');
+      if (!res.ok) return null;
+      return res.json();
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+  const agentWalletAddress: string | null = agentStats?.agent?.wallet_address?.toLowerCase() ?? null;
 
   // React Query hooks - automatic caching, retry, and deduplication
   const { data: unifiedLeaderboard, isLoading: isLoadingLive, refetch: refetchLive } = useLeaderboard(500);
@@ -592,11 +605,13 @@ export default function LeaderboardPage() {
                     const tier = getTierFromScore(entry.truthScore);
                     const isTop3 = entry.rank <= 3;
 
+                    const isAgent = agentWalletAddress !== null && entry.address.toLowerCase() === agentWalletAddress;
+
                     return (
                       <div
                         key={entry.address}
                         onClick={() => { setSelectedUser(entry); setIsModalOpen(true); }}
-                        className="flex items-center gap-3 p-3 sm:p-4 hover:bg-surface/50 cursor-pointer transition-colors group"
+                        className={`flex items-center gap-3 p-3 sm:p-4 hover:bg-surface/50 cursor-pointer transition-colors group ${isAgent ? 'bg-primary/3 border-l-2 border-primary/40' : ''}`}
                       >
                         {/* Rank */}
                         <div className="w-8 text-center shrink-0">
@@ -634,6 +649,12 @@ export default function LeaderboardPage() {
                             <Badge className={`${TIER_COLORS[tier]} text-white text-[10px] px-1.5 py-0`}>
                               {TIER_NAMES[tier]}
                             </Badge>
+                            {isAgent && (
+                              <Badge className="bg-primary/20 text-primary border border-primary/30 text-[10px] px-1.5 py-0 flex items-center gap-0.5">
+                                <Brain className="w-2.5 h-2.5" />
+                                AI
+                              </Badge>
+                            )}
                           </div>
                           <div className="flex items-center gap-3 text-xs text-muted-foreground">
                             <span className="flex items-center gap-1">

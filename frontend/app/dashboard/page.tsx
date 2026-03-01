@@ -247,6 +247,7 @@ import {
 import { MintReputationNFT } from '@/components/MintReputationNFT';
 import { PLATFORM_COLORS, getPlatformKey, shortenAddress } from '@/components/ui/design-tokens';
 import { PlatformBadge } from '@/components/ui/platform-badge';
+import { IntelligenceAdvisorChat } from '@/components/IntelligenceAdvisorChat';
 
 const TIER_THRESHOLDS: Record<ReputationTier, number> = {
   [ReputationTier.BRONZE]: 0,
@@ -966,6 +967,9 @@ function DashboardContent() {
           </CardContent>
         </Card>
       )}
+
+      {/* Intelligence Advisor — AI chat widget */}
+      <IntelligenceAdvisorChat />
 
       {/* Professional NFT Minting Component - NOW WORKING! */}
       {!isRegistered && !isDemo && (

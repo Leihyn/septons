@@ -36,6 +36,7 @@ import { GenericMarketCard, GenericMarket } from '@/components/shared/GenericMar
 import { AlertTriangle, Timer, BarChart3, RefreshCw, TrendingUp, Clock, Zap, Activity, Trophy, Gauge, Infinity, Gamepad2, DollarSign } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { PLATFORM_COLORS, PAGE_HEADER, TAB_STYLES } from '@/components/ui/design-tokens';
+import { AgentSignalsFeed } from '@/components/AgentSignalsFeed';
 
 export default function MarketsPage() {
   const { address } = useAccount();
@@ -202,6 +203,9 @@ export default function MarketsPage() {
           </Button>
         </div>
       </div>
+
+      {/* AI Signals Feed */}
+      <AgentSignalsFeed />
 
       {/* Mock Data Warning */}
       {isMockData && (

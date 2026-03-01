@@ -36,11 +36,13 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   BarChart3,
+  Brain,
 } from 'lucide-react';
 import Link from 'next/link';
 import { COPY_TRADING_VAULT_ABI, COPY_VAULT_ADDRESS } from '@/lib/contracts';
 import { PolymarketSimulationTab } from '@/components/PolymarketSimulation';
 import { PAGE_HEADER, TAB_STYLES, shortenAddress } from '@/components/ui/design-tokens';
+import { AgentPortfolioCard } from '@/components/AgentPortfolioCard';
 
 function SimulationTab({ followerAddress }: { followerAddress?: string }) {
   // React Query hook with automatic 30s polling
@@ -659,7 +661,7 @@ export default function CopyTradingDashboard() {
 
       {/* Tabs - Improved styling */}
       <Tabs defaultValue="deposit" className="space-y-4">
-        <TabsList className={`${TAB_STYLES.list} rounded-xl grid grid-cols-5`}>
+        <TabsList className={`${TAB_STYLES.list} rounded-xl grid grid-cols-6`}>
           <TabsTrigger value="deposit" className={TAB_STYLES.trigger}>
             <Wallet className="w-4 h-4" />
             <span className="hidden sm:inline">Funds</span>
@@ -675,6 +677,10 @@ export default function CopyTradingDashboard() {
           <TabsTrigger value="polymarket" className={TAB_STYLES.trigger}>
             <BarChart3 className="w-4 h-4" />
             <span className="hidden sm:inline">Polymarket</span>
+          </TabsTrigger>
+          <TabsTrigger value="ai-portfolio" className={TAB_STYLES.trigger}>
+            <Brain className="w-4 h-4" />
+            <span className="hidden sm:inline">AI Portfolio</span>
           </TabsTrigger>
           <TabsTrigger value="transparency" className={TAB_STYLES.trigger}>
             <Shield className="w-4 h-4" />
@@ -1005,6 +1011,11 @@ export default function CopyTradingDashboard() {
         {/* Polymarket Tab */}
         <TabsContent value="polymarket" className={TAB_STYLES.content}>
           <PolymarketSimulationTab followerAddress={address} />
+        </TabsContent>
+
+        {/* AI Portfolio Tab */}
+        <TabsContent value="ai-portfolio" className={TAB_STYLES.content}>
+          <AgentPortfolioCard />
         </TabsContent>
 
         {/* Transparency Tab */}
