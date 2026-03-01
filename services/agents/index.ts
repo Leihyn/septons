@@ -5,7 +5,7 @@ import { orchestrator } from './core/orchestrator';
 import { MarketScout }         from './agents/market-scout';
 import { AutonomousTrader }   from './agents/autonomous-trader';
 import { PortfolioManager }   from './agents/portfolio-manager';
-// import { IntelligenceAdvisor } from './agents/intelligence-advisor';
+import { IntelligenceAdvisor } from './agents/intelligence-advisor';
 
 async function main(): Promise<void> {
   console.log('[Septons] Agent service starting...');
@@ -43,6 +43,8 @@ async function main(): Promise<void> {
   orchestrator.schedule('portfolio-rebalance', '0 0 * * *', () => portfolio.rebalanceAll());
 
   // Phase 6 — Intelligence Advisor is stateless — instantiated per API request.
+  // Exported for use by external callers; no cron registration needed.
+  void IntelligenceAdvisor; // ensure the import is not tree-shaken
 
   // ── Health endpoint ──────────────────────────────────────────────────
   orchestrator.startHealthServer(Number(process.env.HEALTH_PORT) ?? 3001);
