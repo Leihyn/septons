@@ -117,6 +117,204 @@ export interface Database {
           executed_at: string;
         };
       };
+      agent_wallets: {
+        Row: {
+          id: string;
+          agent_name: string;
+          agent_type: string;
+          wallet_address: string | null;
+          is_active: boolean;
+          septon_score: number;
+          total_bets: number;
+          winning_bets: number;
+          total_pnl: number;
+          metadata: Record<string, unknown>;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          agent_name: string;
+          agent_type: string;
+          wallet_address?: string | null;
+          is_active?: boolean;
+          septon_score?: number;
+          total_bets?: number;
+          winning_bets?: number;
+          total_pnl?: number;
+          metadata?: Record<string, unknown>;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          wallet_address?: string | null;
+          is_active?: boolean;
+          septon_score?: number;
+          total_bets?: number;
+          winning_bets?: number;
+          total_pnl?: number;
+          metadata?: Record<string, unknown>;
+          updated_at?: string;
+        };
+      };
+      agent_signals: {
+        Row: {
+          id: number;
+          platform: string;
+          market_id: string;
+          market_title: string | null;
+          direction: 'YES' | 'NO' | 'BULL' | 'BEAR';
+          confidence: number;
+          reasoning: string | null;
+          current_odds: number | null;
+          volume_usd: number | null;
+          closes_at: string | null;
+          status: 'active' | 'expired' | 'acted_on';
+          expires_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          platform: string;
+          market_id: string;
+          market_title?: string | null;
+          direction: 'YES' | 'NO' | 'BULL' | 'BEAR';
+          confidence: number;
+          reasoning?: string | null;
+          current_odds?: number | null;
+          volume_usd?: number | null;
+          closes_at?: string | null;
+          status?: 'active' | 'expired' | 'acted_on';
+          expires_at?: string | null;
+        };
+        Update: {
+          status?: 'active' | 'expired' | 'acted_on';
+          expires_at?: string | null;
+        };
+      };
+      agent_positions: {
+        Row: {
+          id: string;
+          agent_wallet: string;
+          signal_id: number | null;
+          platform: string;
+          market_id: string;
+          market_title: string | null;
+          direction: string;
+          amount: number;
+          currency: string;
+          tx_hash: string | null;
+          odds_at_entry: number | null;
+          potential_payout: number | null;
+          status: 'open' | 'won' | 'lost' | 'cancelled' | 'claiming' | 'claimed';
+          pnl: number | null;
+          is_simulation: boolean;
+          placed_at: string;
+          resolved_at: string | null;
+          claimed_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          agent_wallet: string;
+          signal_id?: number | null;
+          platform: string;
+          market_id: string;
+          market_title?: string | null;
+          direction: string;
+          amount: number;
+          currency?: string;
+          tx_hash?: string | null;
+          odds_at_entry?: number | null;
+          potential_payout?: number | null;
+          status?: 'open' | 'won' | 'lost' | 'cancelled' | 'claiming' | 'claimed';
+          pnl?: number | null;
+          is_simulation?: boolean;
+          placed_at?: string;
+        };
+        Update: {
+          tx_hash?: string | null;
+          status?: 'open' | 'won' | 'lost' | 'cancelled' | 'claiming' | 'claimed';
+          pnl?: number | null;
+          resolved_at?: string | null;
+          claimed_at?: string | null;
+        };
+      };
+      agent_allocations: {
+        Row: {
+          id: string;
+          user_address: string;
+          trader_address: string;
+          platform: string | null;
+          allocation_pct: number;
+          max_bet_amount: string;
+          delegated_amount: string;
+          performance_score: number | null;
+          is_active: boolean;
+          last_rebalanced: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_address: string;
+          trader_address: string;
+          platform?: string | null;
+          allocation_pct: number;
+          max_bet_amount?: string;
+          delegated_amount?: string;
+          performance_score?: number | null;
+          is_active?: boolean;
+          last_rebalanced?: string;
+        };
+        Update: {
+          allocation_pct?: number;
+          max_bet_amount?: string;
+          delegated_amount?: string;
+          performance_score?: number | null;
+          is_active?: boolean;
+          last_rebalanced?: string;
+          updated_at?: string;
+        };
+      };
+      agent_conversations: {
+        Row: {
+          id: string;
+          user_address: string;
+          role: 'user' | 'assistant';
+          message: string;
+          context_snapshot: Record<string, unknown> | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_address: string;
+          role: 'user' | 'assistant';
+          message: string;
+          context_snapshot?: Record<string, unknown> | null;
+        };
+      };
+      agent_logs: {
+        Row: {
+          id: number;
+          agent_name: string;
+          action: string;
+          input: Record<string, unknown> | null;
+          output: Record<string, unknown> | null;
+          tokens_used: number | null;
+          duration_ms: number | null;
+          error: string | null;
+          created_at: string;
+        };
+        Insert: {
+          agent_name: string;
+          action: string;
+          input?: Record<string, unknown> | null;
+          output?: Record<string, unknown> | null;
+          tokens_used?: number | null;
+          duration_ms?: number | null;
+          error?: string | null;
+        };
+      };
     };
   };
 }
