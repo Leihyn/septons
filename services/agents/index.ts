@@ -4,7 +4,7 @@ import { orchestrator } from './core/orchestrator';
 // ── Agent imports (uncommented as each phase completes) ──────────────────
 import { MarketScout }         from './agents/market-scout';
 import { AutonomousTrader }   from './agents/autonomous-trader';
-// import { PortfolioManager }   from './agents/portfolio-manager';
+import { PortfolioManager }   from './agents/portfolio-manager';
 // import { IntelligenceAdvisor } from './agents/intelligence-advisor';
 
 async function main(): Promise<void> {
@@ -37,10 +37,10 @@ async function main(): Promise<void> {
   orchestrator.on('signal:new', signal => void trader.onSignal(signal));
   orchestrator.schedule('trader-monitor', '*/5 * * * *', () => trader.monitor());
 
-  // Phase 5 — Portfolio Manager (reacts to new signals + daily rebalance):
-  // const portfolio = new PortfolioManager();
-  // orchestrator.on('signal:new', signal => void portfolio.onSignal(signal));
-  // orchestrator.schedule('portfolio-rebalance', '0 0 * * *', () => portfolio.rebalanceAll());
+  // Phase 5 — Portfolio Manager
+  const portfolio = new PortfolioManager();
+  orchestrator.on('signal:new', signal => void portfolio.onSignal(signal));
+  orchestrator.schedule('portfolio-rebalance', '0 0 * * *', () => portfolio.rebalanceAll());
 
   // Phase 6 — Intelligence Advisor is stateless — instantiated per API request.
 
