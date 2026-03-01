@@ -1,8 +1,8 @@
 {
   "compilerOptions": {
-    "target": "ES2020",
+    "target": "ES2021",
     "module": "CommonJS",
-    "lib": ["ES2020"],
+    "lib": ["ES2021", "DOM"],
     "outDir": "./dist",
     "rootDir": "./",
     "strict": true,
@@ -11,8 +11,12 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "declaration": true,
-    "sourceMap": true
+    "sourceMap": true,
+    "paths": {
+      "ox": ["./node_modules/ox/_types/index.d.ts"],
+      "ox/*": ["./node_modules/ox/_types/*.d.ts"]
+    }
   },
-  "include": ["**/*.ts"],
+  "include": ["index.ts", "lib/**/*.ts", "core/**/*.ts", "agents/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }

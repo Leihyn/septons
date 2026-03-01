@@ -3,7 +3,7 @@ import { orchestrator } from './core/orchestrator';
 
 // ── Agent imports (uncommented as each phase completes) ──────────────────
 import { MarketScout }         from './agents/market-scout';
-// import { AutonomousTrader }   from './agents/autonomous-trader';
+import { AutonomousTrader }   from './agents/autonomous-trader';
 // import { PortfolioManager }   from './agents/portfolio-manager';
 // import { IntelligenceAdvisor } from './agents/intelligence-advisor';
 
@@ -32,9 +32,10 @@ async function main(): Promise<void> {
   const scout = new MarketScout();
   orchestrator.schedule('market-scout', '*/15 * * * *', () => scout.tick());
 
-  // Phase 4 — Autonomous Trader (reacts to new signals):
-  // const trader = new AutonomousTrader();
-  // orchestrator.on('signal:new', signal => void trader.onSignal(signal));
+  // Phase 4 — Autonomous Trader
+  const trader = new AutonomousTrader();
+  orchestrator.on('signal:new', signal => void trader.onSignal(signal));
+  orchestrator.schedule('trader-monitor', '*/5 * * * *', () => trader.monitor());
 
   // Phase 5 — Portfolio Manager (reacts to new signals + daily rebalance):
   // const portfolio = new PortfolioManager();
