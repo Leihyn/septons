@@ -1,25 +1,25 @@
 {
-  "name": "septons-mvp",
+  "name": "septons-agents",
   "version": "1.0.0",
-  "description": "Septons - On-Chain Reputation for Prediction Markets",
+  "private": true,
+  "description": "AI agent service for Septons — Market Scout, Autonomous Trader, Portfolio Manager, Intelligence Advisor",
+  "main": "index.ts",
   "scripts": {
-    "index-users": "tsx script/indexer/IndexRealUsers.ts",
-    "index-multiplatform": "tsx script/indexer/MultiPlatformIndexer.ts",
-    "test": "forge test",
-    "deploy:testnet": "forge script script/Deploy.s.sol:Deploy --rpc-url bscTestnet --broadcast",
-    "deploy:mainnet": "forge script script/Deploy.s.sol:Deploy --rpc-url bsc --broadcast",
-    "use:demo": "node scripts/switch-to-demo.js",
-    "use:mainnet": "node scripts/switch-to-mainnet.js",
-    "check:mode": "node scripts/check-mode.js",
-    "dev": "cd frontend && npm run dev"
+    "dev": "tsx watch index.ts",
+    "start": "tsx index.ts",
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.36.0",
+    "@supabase/supabase-js": "^2.39.0",
+    "dotenv": "^16.3.1",
+    "node-cron": "^3.0.3",
+    "viem": "^2.7.0"
   },
   "devDependencies": {
     "@types/node": "^20.10.6",
-    "docx": "^9.5.1",
-    "tsx": "^4.20.6",
+    "@types/node-cron": "^3.0.11",
+    "tsx": "^4.7.0",
     "typescript": "^5.3.3"
-  },
-  "dependencies": {
-    "viem": "^2.x"
   }
 }
