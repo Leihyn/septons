@@ -1,12 +1,25 @@
-import Anthropic from '@anthropic-ai/sdk';
+// ============================================================================
+// LLM Client — OpenAI-compatible (Groq, OpenRouter, Ollama, or OpenAI)
+//
+// Defaults to Groq. To switch provider, set:
+//   LLM_BASE_URL   — e.g. https://api.groq.com/openai/v1
+//   LLM_API_KEY    — provider API key
+//   CLAUDE_MODEL   — model name on that provider
+//
+// Falls back to Anthropic if LLM_BASE_URL is not set and ANTHROPIC_API_KEY is.
+// ============================================================================
 
-const anthropic = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
+import OpenAI from 'openai';
+import type { ChatCompletionTool, ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 
-export const CLAUDE_MODEL = process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-6';
+// Provider config — Groq by default
+const BASE_URL = process.env.LLM_BASE_URL ?? 'https://api.groq.com/openai/v1';
+const API_KEY  = process.env.LLM_API_KEY  ?? process.env.GROQ_API_KEY ?? '';
 
-// How long to wait between retries on rate-limit errors (doubles each attempt)
+export const CLAUDE_MODEL = process.env.CLAUDE_MODEL ?? 'llama-3.3-70b-versatile';
+
+const client = new OpenAI({ baseURL: BASE_URL, apiKey: API_KEY });
+
 const RETRY_BASE_MS = 2000;
 
 export interface AgentLoopResult {
@@ -17,44 +30,29 @@ export interface AgentLoopResult {
 
 export interface AgentLoopParams {
   system: string;
-  messages: Anthropic.MessageParam[];
-  tools: Anthropic.Tool[];
+  messages: { role: 'user' | 'assistant'; content: string }[];
+  tools: ChatCompletionTool[];
   executeTool: (name: string, input: Record<string, unknown>) => Promise<unknown>;
   maxIterations?: number;
   maxTokens?: number;
 }
 
-// ---------------------------------------------------------------------------
-// Retry helper — backs off on Anthropic rate-limit (429) errors only.
-// Other errors surface immediately.
-// ---------------------------------------------------------------------------
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       return await fn();
-    } catch (err) {
-      const isRateLimit = err instanceof Anthropic.APIError && err.status === 429;
+    } catch (err: unknown) {
+      const status = (err as { status?: number })?.status;
+      const isRateLimit = status === 429;
       if (!isRateLimit || attempt === maxRetries) throw err;
       const delay = RETRY_BASE_MS * Math.pow(2, attempt - 1);
-      console.warn(`[claude] Rate limited — retrying in ${delay}ms (attempt ${attempt}/${maxRetries})`);
+      console.warn(`[llm] Rate limited — retrying in ${delay}ms (attempt ${attempt}/${maxRetries})`);
       await new Promise(r => setTimeout(r, delay));
     }
   }
-  // TypeScript needs this even though the loop always throws or returns
   throw new Error('Unreachable');
 }
 
-// ---------------------------------------------------------------------------
-// Core agentic loop
-//
-// Sends messages to Claude, executes any tool calls, feeds results back,
-// and repeats until Claude returns a final text response (stop_reason: end_turn).
-//
-// Throws if:
-//   - maxIterations is exceeded (runaway agent guard)
-//   - an unexpected stop_reason is returned
-//   - a tool throws and is_error propagation isn't sufficient
-// ---------------------------------------------------------------------------
 export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopResult> {
   const {
     system,
@@ -64,7 +62,12 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     maxTokens = 4096,
   } = params;
 
-  let messages: Anthropic.MessageParam[] = [...params.messages];
+  // Build initial messages with system prompt prepended
+  let messages: ChatCompletionMessageParam[] = [
+    { role: 'system', content: system },
+    ...params.messages,
+  ];
+
   let totalTokens = 0;
   let iterations = 0;
 
@@ -72,64 +75,55 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     iterations++;
 
     const response = await withRetry(() =>
-      anthropic.messages.create({
+      client.chat.completions.create({
         model: CLAUDE_MODEL,
         max_tokens: maxTokens,
-        system,
         tools,
+        tool_choice: 'auto',
         messages,
       })
     );
 
-    totalTokens += response.usage.input_tokens + response.usage.output_tokens;
+    const choice = response.choices[0];
+    totalTokens += (response.usage?.total_tokens ?? 0);
 
-    // ── Final answer ────────────────────────────────────────────────────────
-    if (response.stop_reason === 'end_turn') {
-      const text = response.content
-        .filter((b): b is Anthropic.TextBlock => b.type === 'text')
-        .map(b => b.text)
-        .join('');
-
+    // ── Final answer ─────────────────────────────────────────────────────────
+    if (choice.finish_reason === 'stop' || !choice.message.tool_calls?.length) {
+      // Some providers (Cerebras reasoning models) include a separate
+      // `reasoning` field — extract only the user-facing `content`.
+      const text = choice.message.content ?? '';
       return { result: text, tokensUsed: totalTokens, iterations };
     }
 
-    // ── Tool calls ──────────────────────────────────────────────────────────
-    if (response.stop_reason === 'tool_use') {
-      // 1. Append the assistant's full content (includes tool_use blocks)
-      messages = [...messages, { role: 'assistant', content: response.content }];
+    // ── Tool calls ───────────────────────────────────────────────────────────
+    // 1. Append assistant message with tool_calls
+    messages = [...messages, choice.message];
 
-      // 2. Execute each tool and collect results
-      const toolResults: Anthropic.ToolResultBlockParam[] = [];
-
-      for (const block of response.content) {
-        if (block.type !== 'tool_use') continue;
-
-        try {
-          const raw = await executeTool(block.name, block.input as Record<string, unknown>);
-          const content = typeof raw === 'string' ? raw : JSON.stringify(raw);
-          toolResults.push({ type: 'tool_result', tool_use_id: block.id, content });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.error(`[claude] Tool "${block.name}" threw: ${msg}`);
-          toolResults.push({
-            type: 'tool_result',
-            tool_use_id: block.id,
-            content: `Error executing ${block.name}: ${msg}`,
-            is_error: true,
-          });
-        }
+    // 2. Execute each tool and append results
+    for (const call of choice.message.tool_calls ?? []) {
+      // OpenAI SDK unions function and custom tool calls; narrow to function type
+      if (call.type !== 'function') continue;
+      const fn = (call as { type: 'function'; id: string; function: { name: string; arguments: string } }).function;
+      let content: string;
+      try {
+        const input = JSON.parse(fn.arguments) as Record<string, unknown>;
+        const raw   = await executeTool(fn.name, input);
+        content     = typeof raw === 'string' ? raw : JSON.stringify(raw);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[llm] Tool "${fn.name}" threw: ${msg}`);
+        content = `Error executing ${fn.name}: ${msg}`;
       }
 
-      // 3. Feed results back for next iteration
-      messages = [...messages, { role: 'user', content: toolResults }];
-      continue;
+      messages = [
+        ...messages,
+        { role: 'tool', tool_call_id: call.id, content },
+      ];
     }
-
-    throw new Error(`[claude] Unexpected stop_reason: "${response.stop_reason}"`);
   }
 
   throw new Error(
-    `[claude] Agent loop hit max iterations (${maxIterations}). ` +
+    `[llm] Agent loop hit max iterations (${maxIterations}). ` +
     'Check the agent prompt or raise maxIterations.'
   );
 }

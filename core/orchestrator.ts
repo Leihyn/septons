@@ -82,6 +82,11 @@ class Orchestrator extends EventEmitter {
     this.statuses.clear();
   }
 
+  /** Returns all job statuses as a plain object (for health/status endpoints). */
+  getStatuses(): Record<string, JobStatus> {
+    return Object.fromEntries(this.statuses);
+  }
+
   // ── Typed event helpers ──────────────────────────────────────────────────
 
   on<K extends keyof OrchestratorEvents>(event: K, listener: OrchestratorEvents[K]): this {
@@ -111,6 +116,14 @@ class Orchestrator extends EventEmitter {
       }
       res.writeHead(404);
       res.end();
+    });
+
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        console.warn(`[Orchestrator] Health port ${port} already in use — skipping`);
+      } else {
+        throw err;
+      }
     });
 
     server.listen(port, () => {

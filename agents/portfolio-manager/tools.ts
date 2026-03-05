@@ -1,9 +1,10 @@
 // ============================================================================
 // Portfolio Manager — Tool Definitions
 //
-// Five tools:
-//   get_leaderboard          Top traders by SeptonScore with recent stats
-//   analyze_trader           Deep quality evaluation of a single trader
+// Five tools. No scores. Claude reasons about thesis alignment directly.
+//
+//   get_active_signals       Current Market Scout signals
+//   get_trader_stats         Raw win/loss/position history for a trader wallet
 //   get_current_portfolio    User's current AI-managed allocations
 //   update_allocation        Write/update a recommended allocation
 //   remove_allocation        Mark an allocation inactive (drop a trader)
@@ -11,32 +12,28 @@
 
 import type { Tool } from '../../core/types';
 import { db } from '../../lib/supabase';
-import { evaluateTrader, computeAllocations, type TraderStats } from './evaluator';
-
-// Vault constraint: max 50% per leader
-export const MAX_ALLOCATION_BPS = 5000;
 
 export function buildTools(): Tool[] {
   return [
 
-    // ── get_leaderboard ───────────────────────────────────────────────────────
+    // ── get_active_signals ────────────────────────────────────────────────────
     {
       definition: {
-        name: 'get_leaderboard',
+        name: 'get_active_signals',
         description:
-          'Fetches the top prediction market traders by SeptonScore. ' +
-          'Returns address, score, win rate, total bets, recent activity (30 days), ' +
-          'platform count, and volume. Use this to identify candidates to follow.',
+          'Returns active Market Scout signals. Use this to understand what the AI ' +
+          'currently sees in the market — direction, confidence, and reasoning per signal. ' +
+          'Cross-reference these against traders\' open positions to assess thesis alignment.',
         input_schema: {
           type: 'object' as const,
           properties: {
+            platform: {
+              type: 'string',
+              description: 'Filter by platform (e.g. polymarket, manifold). Omit for all platforms.',
+            },
             limit: {
               type: 'number',
-              description: 'Number of traders to fetch (default 20, max 50).',
-            },
-            min_score: {
-              type: 'number',
-              description: 'Minimum SeptonScore filter (default 150).',
+              description: 'Max signals to return (default 20).',
             },
           },
           required: [],
@@ -44,152 +41,111 @@ export function buildTools(): Tool[] {
       },
 
       async execute(input) {
-        const limit     = Math.min(50, Number(input.limit    ?? 20));
-        const min_score = Number(input.min_score ?? 150);
+        const limit    = Math.min(50, Number(input.limit ?? 20));
+        const platform = input.platform as string | undefined;
 
-        // Join users + user_platform_stats, aggregate by user
-        const { data, error } = await db
-          .from('user_platform_stats')
-          .select(`
-            score,
-            total_bets,
-            wins,
-            win_rate,
-            volume,
-            last_updated,
-            platform_id,
-            users!inner(wallet_address, username)
-          `)
-          .gte('score', min_score)
-          .gte('total_bets', 10)
-          .order('score', { ascending: false })
-          .limit(limit * 3); // over-fetch to account for aggregation
+        let query = db
+          .from('agent_signals')
+          .select('id, platform, market_id, market_title, direction, confidence, reasoning, expires_at, created_at')
+          .eq('status', 'active')
+          .order('confidence', { ascending: false })
+          .limit(limit);
 
-        if (error) throw new Error(`get_leaderboard: ${error.message}`);
+        if (platform) query = query.eq('platform', platform);
 
-        // Aggregate across platforms per user
-        type Row = typeof data extends (infer R)[] | null ? R : never;
-        const byAddress = new Map<string, {
-          address: string; username?: string; best_score: number;
-          total_bets: number; wins: number; volume: number;
-          platform_ids: Set<number>; last_updated: string;
-        }>();
+        const { data, error } = await query;
+        if (error) throw new Error(`get_active_signals: ${error.message}`);
 
-        for (const row of data ?? []) {
-          const user = row.users as unknown as { wallet_address: string; username?: string };
-          const addr = user.wallet_address;
-          const existing = byAddress.get(addr);
-          if (!existing) {
-            byAddress.set(addr, {
-              address: addr,
-              username: user.username ?? undefined,
-              best_score: row.score,
-              total_bets: row.total_bets,
-              wins: row.wins,
-              volume: Number(row.volume),
-              platform_ids: new Set([row.platform_id]),
-              last_updated: row.last_updated,
-            });
-          } else {
-            existing.best_score  = Math.max(existing.best_score, row.score);
-            existing.total_bets += row.total_bets;
-            existing.wins       += row.wins;
-            existing.volume     += Number(row.volume);
-            existing.platform_ids.add(row.platform_id);
-            if (row.last_updated > existing.last_updated) {
-              existing.last_updated = row.last_updated;
-            }
-          }
-        }
+        const signals = data ?? [];
+        console.log(`[PortfolioManager] get_active_signals → ${signals.length} signals`);
 
-        const traders = [...byAddress.values()]
-          .sort((a, b) => b.best_score - a.best_score)
-          .slice(0, limit)
-          .map(t => ({
-            address:        t.address,
-            username:       t.username,
-            septon_score:   t.best_score,
-            win_rate:       t.total_bets > 0 ? t.wins / t.total_bets : 0,
-            total_bets:     t.total_bets,
-            wins:           t.wins,
-            platform_count: t.platform_ids.size,
-            volume_bnb:     t.volume,
-            last_updated:   t.last_updated,
-          }));
-
-        console.log(`[PortfolioManager] get_leaderboard → ${traders.length} traders`);
-        return traders;
+        return {
+          count: signals.length,
+          signals: signals.map(s => ({
+            id:           s.id,
+            platform:     s.platform,
+            market_id:    s.market_id,
+            market_title: s.market_title,
+            direction:    s.direction,
+            confidence:   s.confidence,
+            reasoning:    s.reasoning,
+            expires_at:   s.expires_at,
+          })),
+        };
       },
     },
 
-    // ── analyze_trader ────────────────────────────────────────────────────────
+    // ── get_trader_stats ──────────────────────────────────────────────────────
     {
       definition: {
-        name: 'analyze_trader',
+        name: 'get_trader_stats',
         description:
-          'Runs a detailed quality evaluation on a single trader. ' +
-          'Returns skill_score, activity_score, consistency_score, diversity_score, ' +
-          'composite quality_score (0–1), and a recommendation: follow | watch | avoid.',
+          'Returns raw position history for a trader wallet: wins, losses, open positions, ' +
+          'total PnL, and which markets they are currently in. ' +
+          'Use this to assess a trader\'s recent form and whether their current bets ' +
+          'align with or contradict active Market Scout signals.',
         input_schema: {
           type: 'object' as const,
           properties: {
-            address: {
+            trader_address: {
               type: 'string',
               description: 'Trader wallet address.',
             },
           },
-          required: ['address'],
+          required: ['trader_address'],
         },
       },
 
       async execute(input) {
-        const address = (input.address as string).toLowerCase();
+        const trader = (input.trader_address as string).toLowerCase();
 
-        // Fetch all platform stats for this trader
         const { data, error } = await db
-          .from('user_platform_stats')
-          .select(`
-            score, total_bets, wins, win_rate, volume,
-            last_updated, platform_id,
-            users!inner(wallet_address, username)
-          `)
-          .eq('users.wallet_address', address);
+          .from('agent_positions')
+          .select('id, platform, market_id, market_title, direction, amount, currency, status, pnl, created_at, resolved_at')
+          .eq('agent_wallet', trader)
+          .order('created_at', { ascending: false })
+          .limit(50);
 
-        if (error) throw new Error(`analyze_trader: ${error.message}`);
-        if (!data?.length) return { error: 'Trader not found', address };
+        if (error) throw new Error(`get_trader_stats: ${error.message}`);
 
-        const user = (data[0].users as unknown as { wallet_address: string; username?: string });
+        const positions = data ?? [];
+        const won   = positions.filter(p => p.status === 'won').length;
+        const lost  = positions.filter(p => p.status === 'lost').length;
+        const open  = positions.filter(p => p.status === 'open');
+        const total = won + lost;
+        const total_pnl = positions.reduce((s, p) => s + (p.pnl ?? 0), 0);
 
-        // Aggregate across platforms
-        const total_bets  = data.reduce((s, r) => s + r.total_bets, 0);
-        const total_wins  = data.reduce((s, r) => s + r.wins, 0);
-        const best_score  = Math.max(...data.map(r => r.score));
-        const volume_bnb  = data.reduce((s, r) => s + Number(r.volume), 0);
-        const platform_count = new Set(data.map(r => r.platform_id)).size;
+        console.log(`[PortfolioManager] get_trader_stats → ${trader} (${won}W/${lost}L, ${open.length} open)`);
 
-        // Approximate recency: use last_updated timestamp
-        const latestUpdate = data.reduce((latest, r) =>
-          r.last_updated > latest ? r.last_updated : latest, data[0].last_updated
-        );
-        const last_bet_days_ago = (Date.now() - new Date(latestUpdate).getTime()) / (1000 * 60 * 60 * 24);
-
-        // No 30-day breakdown in current schema — approximate from overall
-        // (Phase 8 can add a proper time-series table)
-        const stats: TraderStats = {
-          address,
-          username:           user.username ?? undefined,
-          septon_score:       best_score,
-          win_rate:           total_bets > 0 ? total_wins / total_bets : 0,
-          total_bets,
-          recent_bets:        Math.min(total_bets, Math.round(total_bets * 0.3)), // approx last 30%
-          recent_wins:        Math.min(total_wins, Math.round(total_wins * 0.3)),
-          platform_count,
-          volume_bnb,
-          last_bet_days_ago:  Math.round(last_bet_days_ago),
+        return {
+          trader_address: trader,
+          summary: {
+            total_resolved: total,
+            won,
+            lost,
+            win_rate: total > 0 ? parseFloat((won / total * 100).toFixed(1)) + '%' : 'n/a',
+            total_pnl: parseFloat(total_pnl.toFixed(4)),
+            open_positions: open.length,
+          },
+          open_positions: open.map(p => ({
+            market_id:    p.market_id,
+            market_title: p.market_title,
+            platform:     p.platform,
+            direction:    p.direction,
+            amount:       p.amount,
+            currency:     p.currency,
+          })),
+          recent_resolved: positions
+            .filter(p => p.status !== 'open')
+            .slice(0, 10)
+            .map(p => ({
+              market_title: p.market_title,
+              platform:     p.platform,
+              direction:    p.direction,
+              status:       p.status,
+              pnl:          p.pnl,
+            })),
         };
-
-        const quality = evaluateTrader(stats);
-        return { stats, quality };
       },
     },
 
@@ -199,14 +155,13 @@ export function buildTools(): Tool[] {
         name: 'get_current_portfolio',
         description:
           'Returns the current AI-managed allocation recommendations for a user. ' +
-          'Shows which traders are recommended, at what %, and whether the user ' +
-          'has applied the recommendations on-chain.',
+          'Shows which traders are recommended and at what allocation %.',
         input_schema: {
           type: 'object' as const,
           properties: {
             user_address: {
               type: 'string',
-              description: 'The delegating user\'s wallet address.',
+              description: "The delegating user's wallet address.",
             },
           },
           required: ['user_address'],
@@ -218,7 +173,7 @@ export function buildTools(): Tool[] {
 
         const { data, error } = await db
           .from('agent_allocations')
-          .select('*')
+          .select('trader_address, allocation_pct, platform, reasoning, updated_at')
           .eq('user_address', user_address)
           .eq('is_active', true)
           .order('allocation_pct', { ascending: false });
@@ -226,18 +181,18 @@ export function buildTools(): Tool[] {
         if (error) throw new Error(`get_current_portfolio: ${error.message}`);
 
         const allocations = data ?? [];
-        const total_pct = allocations.reduce((s, a) => s + a.allocation_pct, 0);
+        const total_pct   = allocations.reduce((s, a) => s + a.allocation_pct, 0);
 
         return {
           user_address,
-          positions:   allocations.length,
+          positions:           allocations.length,
           total_allocated_pct: total_pct,
           allocations: allocations.map(a => ({
-            trader:          a.trader_address,
-            allocation_pct:  a.allocation_pct,
-            platform:        a.platform,
-            performance_score: a.performance_score,
-            last_rebalanced: a.last_rebalanced,
+            trader:         a.trader_address,
+            allocation_pct: a.allocation_pct,
+            platform:       a.platform,
+            reasoning:      a.reasoning,
+            updated_at:     a.updated_at,
           })),
         };
       },
@@ -250,14 +205,14 @@ export function buildTools(): Tool[] {
         description:
           'Creates or updates an AI-recommended allocation for a user-trader pair. ' +
           'allocation_pct is a percentage (e.g. 25 = 25%). ' +
-          'max_bet_amount is in wei (e.g. "50000000000000000" = 0.05 BNB). ' +
-          'The recommendation is stored and surfaced to the user for one-click execution.',
+          'reasoning should explain why this trader is worth copying right now, ' +
+          'referencing their recent positions and how they align with active signals.',
         input_schema: {
           type: 'object' as const,
           properties: {
             user_address: {
               type: 'string',
-              description: 'Delegating user\'s wallet address.',
+              description: "Delegating user's wallet address.",
             },
             trader_address: {
               type: 'string',
@@ -267,30 +222,25 @@ export function buildTools(): Tool[] {
               type: 'number',
               description: 'Percentage of delegated funds to allocate (1–40).',
             },
-            max_bet_amount: {
-              type: 'string',
-              description: 'Max bet per trade in wei.',
-            },
             platform: {
               type: 'string',
               description: 'Target platform (optional, null = all).',
             },
-            performance_score: {
-              type: 'number',
-              description: 'Trader quality score used to make this decision.',
+            reasoning: {
+              type: 'string',
+              description: 'Why this allocation was chosen — reference signal alignment and recent form.',
             },
           },
-          required: ['user_address', 'trader_address', 'allocation_pct'],
+          required: ['user_address', 'trader_address', 'allocation_pct', 'reasoning'],
         },
       },
 
       async execute(input) {
         const {
-          user_address, trader_address, allocation_pct,
-          max_bet_amount, platform, performance_score,
+          user_address, trader_address, allocation_pct, platform, reasoning,
         } = input as {
           user_address: string; trader_address: string; allocation_pct: number;
-          max_bet_amount?: string; platform?: string; performance_score?: number;
+          platform?: string; reasoning: string;
         };
 
         if (allocation_pct < 1 || allocation_pct > 40) {
@@ -300,15 +250,13 @@ export function buildTools(): Tool[] {
         const { error } = await db
           .from('agent_allocations')
           .upsert({
-            user_address:    user_address.toLowerCase(),
-            trader_address:  trader_address.toLowerCase(),
+            user_address:   user_address.toLowerCase(),
+            trader_address: trader_address.toLowerCase(),
             allocation_pct,
-            max_bet_amount:  max_bet_amount ?? '50000000000000000', // 0.05 BNB default
-            platform:        platform ?? null,
-            performance_score: performance_score ?? null,
-            is_active:       true,
-            last_rebalanced: new Date().toISOString(),
-            updated_at:      new Date().toISOString(),
+            platform:       platform ?? null,
+            reasoning:      reasoning ?? null,
+            is_active:      true,
+            updated_at:     new Date().toISOString(),
           }, {
             onConflict: 'user_address,trader_address',
           });
@@ -325,14 +273,14 @@ export function buildTools(): Tool[] {
       definition: {
         name: 'remove_allocation',
         description:
-          'Marks a trader allocation as inactive, effectively recommending an unfollow. ' +
-          'Used when a trader\'s quality has declined below the threshold.',
+          'Marks a trader allocation as inactive. Use when a trader\'s current positions ' +
+          'contradict active signals (thesis misalignment) or their recent form has deteriorated.',
         input_schema: {
           type: 'object' as const,
           properties: {
             user_address: {
               type: 'string',
-              description: 'Delegating user\'s wallet address.',
+              description: "Delegating user's wallet address.",
             },
             trader_address: {
               type: 'string',
@@ -340,7 +288,7 @@ export function buildTools(): Tool[] {
             },
             reason: {
               type: 'string',
-              description: 'Why this trader is being removed.',
+              description: 'Why this trader is being removed — be specific about what changed.',
             },
           },
           required: ['user_address', 'trader_address', 'reason'],

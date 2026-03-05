@@ -17,6 +17,6 @@
       "ox/*": ["./node_modules/ox/_types/*.d.ts"]
     }
   },
-  "include": ["index.ts", "lib/**/*.ts", "core/**/*.ts", "agents/**/*.ts"],
-  "exclude": ["node_modules", "dist"]
+  "include": ["index.ts", "lib/**/*.ts", "core/**/*.ts", "agents/**/*.ts", "adapters/**/*.ts", "api/**/*.ts", "config/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["node_modules", "dist", "lib/ccip", "lib/chainlink-brownie-contracts", "out"]
 }

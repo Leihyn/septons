@@ -11,14 +11,20 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.36.0",
+    "@hono/node-server": "^1.0.0",
     "@supabase/supabase-js": "^2.39.0",
     "dotenv": "^16.3.1",
+    "hono": "^4.0.0",
     "node-cron": "^3.0.3",
-    "viem": "^2.7.0"
+    "openai": "^6.25.0",
+    "viem": "^2.7.0",
+    "ws": "^8.0.0"
   },
   "devDependencies": {
+    "@chainlink/contracts-ccip": "^1.6.4",
     "@types/node": "^20.10.6",
     "@types/node-cron": "^3.0.11",
+    "@types/ws": "^8.0.0",
     "tsx": "^4.7.0",
     "typescript": "^5.3.3"
   }

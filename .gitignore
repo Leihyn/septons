@@ -54,3 +54,16 @@ frontend/.claude/
 .claude/
 
 .vercel
+
+# AI tool caches
+.agents/
+.qwen/
+cache/
+skills-lock.json
+
+# Submodule build artifacts
+lib/chainlink-brownie-contracts/
+lib/ccip/
+
+# CRE workflow (separate repo: github.com/Leihyn/septons-cre)
+septons-cre/

@@ -12,6 +12,8 @@ import { fetchMarkets, SUPPORTED_PLATFORMS } from './fetchers';
 import { scoreMarket } from './scorer';
 import { db } from '../../lib/supabase';
 import { orchestrator } from '../../core/orchestrator';
+import { fetchMatchedHeadlines } from '../../lib/news';
+import { commitSignalOnchain } from './onchain';
 
 export function buildTools(): Tool[] {
   return [
@@ -81,20 +83,19 @@ export function buildTools(): Tool[] {
       definition: {
         name: 'store_signal',
         description:
-          'Persists a trading signal to the database and notifies downstream agents. ' +
-          'Only call this when you have a clear directional view and confidence >= 0.65. ' +
-          'The function deduplicates — if an active signal already exists for this market_id ' +
-          'on the same platform, it returns the existing signal ID without creating a duplicate.',
+          'Persists a trading signal. Call this for every market where your estimated true ' +
+          'price differs from the current market price by 5+ percentage points. ' +
+          'Deduplicates automatically — existing signals are updated in place.',
         input_schema: {
           type: 'object' as const,
           properties: {
             platform: {
               type: 'string',
-              description: 'Platform identifier, e.g. "polymarket".',
+              description: 'Platform identifier, e.g. "polymarket", "kalshi".',
             },
             market_id: {
               type: 'string',
-              description: 'The market id from fetch_markets.',
+              description: 'The market id from the markets list.',
             },
             market_title: {
               type: 'string',
@@ -102,97 +103,127 @@ export function buildTools(): Tool[] {
             },
             direction: {
               type: 'string',
-              enum: ['YES', 'NO', 'BULL', 'BEAR'],
-              description: 'Directional signal.',
+              enum: ['BUY', 'SELL'],
+              description: 'BUY if your estimate > market price; SELL if your estimate < market price.',
+            },
+            outcome: {
+              type: 'string',
+              description: 'The specific outcome to trade. For binary markets use "YES" or "NO". For multi-outcome markets use the outcome label (e.g. "TRUMP", "Arsenal", "T14.8").',
+            },
+            current_price: {
+              type: 'number',
+              description: 'Current market price of this outcome (0.0–1.0). From the probability field.',
+            },
+            target_price: {
+              type: 'number',
+              description: 'Your estimated true probability of this outcome (0.0–1.0).',
             },
             confidence: {
               type: 'number',
-              description: 'Your confidence in this signal (0.0–1.0). Must be >= 0.65.',
+              description: 'How confident you are in your estimate (0.55–1.0). 0.55 = lean, 0.80 = clear view, 0.95 = near certain.',
             },
             reasoning: {
               type: 'string',
-              description: 'Concise explanation of why this signal exists (1–3 sentences).',
-            },
-            current_odds: {
-              type: 'number',
-              description: 'Current implied probability of the YES/BULL outcome.',
-            },
-            volume_usd: {
-              type: 'number',
-              description: 'Market volume in USD.',
+              description: 'Why you estimate this price. Include current_price vs target_price explicitly.',
             },
             closes_at: {
               type: 'string',
               description: 'ISO timestamp when the market resolves.',
             },
           },
-          required: ['platform', 'market_id', 'market_title', 'direction', 'confidence', 'reasoning'],
+          required: ['platform', 'market_id', 'market_title', 'direction', 'outcome', 'current_price', 'target_price', 'confidence', 'reasoning'],
         },
       },
 
       async execute(input) {
         const {
           platform, market_id, market_title, direction,
-          confidence, reasoning, current_odds, volume_usd, closes_at,
+          outcome, current_price, target_price,
+          confidence, reasoning, closes_at,
         } = input as {
           platform: string; market_id: string; market_title: string;
-          direction: 'YES' | 'NO' | 'BULL' | 'BEAR';
+          direction: 'BUY' | 'SELL';
+          outcome: string;
+          current_price: number; target_price: number;
           confidence: number; reasoning: string;
-          current_odds?: number; volume_usd?: number; closes_at?: string;
+          closes_at?: string;
         };
 
-        // Enforce minimum confidence in code — don't rely solely on the prompt
-        if (confidence < 0.65) {
-          return { skipped: true, reason: `Confidence ${confidence} is below 0.65 threshold` };
+        if (confidence < 0.55) {
+          return { skipped: true, reason: `Confidence ${confidence} below 0.55 minimum` };
         }
 
-        // Deduplication check
+        const edge = Math.abs(target_price - current_price);
+        if (edge < 0.05) {
+          return { skipped: true, reason: `Edge ${(edge * 100).toFixed(1)}pp below 5pp minimum` };
+        }
+
+        // Check for any existing signal (active OR expired) for this market+outcome
         const { data: existing } = await db
           .from('agent_signals')
-          .select('id')
+          .select('id, confidence, status')
           .eq('platform', platform)
           .eq('market_id', market_id)
-          .eq('status', 'active')
+          .order('created_at', { ascending: false })
+          .limit(1)
           .maybeSingle();
-
-        if (existing) {
-          console.log(`[MarketScout] Signal already active for ${market_id} — skipping`);
-          return { skipped: true, signal_id: existing.id, reason: 'Active signal already exists' };
-        }
 
         // Signal expires in 4 hours OR at market close, whichever is sooner
         const fourHoursOut = new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString();
         const expires_at = closes_at && closes_at < fourHoursOut ? closes_at : fourHoursOut;
 
+        // Fetch matched headlines early so both update and insert paths can use them
+        const headlines = await fetchMatchedHeadlines(market_title);
+        const headlinesPayload = headlines.length > 0 ? headlines : undefined;
+
+        const payload: Record<string, unknown> = {
+          confidence, reasoning, direction,
+          outcome, current_price, target_price,
+          status: 'active', expires_at,
+          ...(headlinesPayload ? { headlines: headlinesPayload } : {}),
+        };
+
+        if (existing) {
+          const delta = Math.abs(confidence - (existing.confidence as number));
+          if ((existing.status as string) === 'active' && delta < 0.05) {
+            return { skipped: true, signal_id: existing.id, reason: 'Confidence unchanged' };
+          }
+          await db.from('agent_signals').update(payload).eq('id', existing.id);
+          const action = (existing.status as string) === 'expired' ? 'reactivated' : 'updated';
+          console.log(`[MarketScout] Signal ${action} → ${platform}/${market_id} ${direction} ${outcome} ${(current_price*100).toFixed(0)}¢→${(target_price*100).toFixed(0)}¢`);
+          return { [action]: true, signal_id: existing.id };
+        }
+
         const { data, error } = await db
           .from('agent_signals')
           .insert({
-            platform,
-            market_id,
-            market_title,
-            direction,
-            confidence,
-            reasoning,
-            current_odds: current_odds ?? null,
-            volume_usd: volume_usd ?? null,
-            closes_at: closes_at ?? null,
-            expires_at,
+            platform, market_id, market_title,
+            direction, outcome, current_price, target_price,
+            confidence, reasoning, expires_at,
             status: 'active',
+            ...(headlinesPayload ? { headlines: headlinesPayload } : {}),
           })
           .select('id')
           .single();
 
         if (error) throw new Error(`Failed to store signal: ${error.message}`);
 
-        console.log(`[MarketScout] Signal stored → id=${data.id} ${platform}/${market_id} ${direction} (${(confidence * 100).toFixed(0)}%)`);
+        console.log(`[MarketScout] Signal stored → ${platform}/${market_id} ${direction} ${outcome} ${(current_price*100).toFixed(0)}¢→${(target_price*100).toFixed(0)}¢ (${(confidence*100).toFixed(0)}%)`);
 
-        // Notify downstream agents
+        // Commit to SignalRegistry onchain if configured (non-blocking — never fails the agent)
+        if (confidence >= 0.75) {
+          commitSignalOnchain({
+            supabaseId: data.id,
+            platform, marketId: market_id,
+            direction, confidence,
+            closeTime: closes_at ? new Date(closes_at).getTime() / 1000 : Date.now() / 1000 + 4 * 3600,
+            reasoning,
+          }).catch(e => console.error('[MarketScout] Onchain commit failed (non-fatal):', e));
+        }
+
         orchestrator.emit('signal:new', {
-          signalId: data.id,
-          platform,
-          marketId: market_id,
-          direction,
-          confidence,
+          signalId: data.id, platform, marketId: market_id,
+          direction, outcome, current_price, target_price, confidence,
         });
 
         return { stored: true, signal_id: data.id };

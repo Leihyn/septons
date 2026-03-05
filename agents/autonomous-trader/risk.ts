@@ -5,11 +5,11 @@
 // The prompt can be overridden or ignored; these checks cannot.
 //
 // Limits are loaded from environment variables so they can be adjusted
-// without a code deploy.
+// without a code deploy. The agent address and platform are passed in
+// from the ProtocolAdapter rather than being hardcoded.
 // ============================================================================
 
 import { db } from '../../lib/supabase';
-import { getAgentAddress } from './chain';
 
 export interface RiskLimits {
   maxBetBnb: number;          // hard cap per single bet
@@ -37,13 +37,20 @@ export interface RiskCheckResult {
 /**
  * Run all risk checks before allowing a bet.
  * All checks must pass — first failure short-circuits.
+ *
+ * @param currentBalanceBnb  Current wallet balance
+ * @param secondsToLock      Seconds until the round locks
+ * @param limits             Risk configuration
+ * @param agentAddress       Agent wallet address (from adapter)
+ * @param platform           Platform name (from adapter.platform)
  */
 export async function checkRiskLimits(
   currentBalanceBnb: number,
   secondsToLock: number,
-  limits: RiskLimits
+  limits: RiskLimits,
+  agentAddress: string,
+  platform: string,
 ): Promise<RiskCheckResult> {
-  const agentAddress = getAgentAddress();
 
   // ── Balance floor ──────────────────────────────────────────────────────────
   if (currentBalanceBnb < limits.minBalanceFloorBnb) {
@@ -66,7 +73,7 @@ export async function checkRiskLimits(
     .from('agent_positions')
     .select('id', { count: 'exact', head: true })
     .eq('agent_wallet', agentAddress)
-    .eq('platform', 'pancakeswap')
+    .eq('platform', platform)
     .eq('status', 'open');
 
   if ((count ?? 0) >= limits.maxOpenPositions) {
@@ -84,7 +91,7 @@ export async function checkRiskLimits(
     .from('agent_positions')
     .select('pnl')
     .eq('agent_wallet', agentAddress)
-    .eq('platform', 'pancakeswap')
+    .eq('platform', platform)
     .in('status', ['won', 'lost', 'claimed'])
     .gte('resolved_at', todayStart.toISOString());
 

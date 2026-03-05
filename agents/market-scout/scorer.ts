@@ -69,9 +69,12 @@ export function scoreMarket(market: NormalizedMarket): MarketScore {
     WEIGHTS.skew * Math.min(1, rawSkew / 0.25); // normalise skew 0–1
 
   // ── Actionability ─────────────────────────────────────────────────────────
-  // Metaculus and Manifold have no real-money volume — waive liquidity requirement
-  const noRealMoney = ['metaculus', 'manifold'].includes(market.platform);
-  const liquidityOk = noRealMoney || effectiveVolume >= MIN_VOLUME_USD;
+  // SXBet is an order book — volume isn't in the basic endpoint, skip volume check.
+  // Azuro reports volume in native tokens which can be low in USD terms.
+  const skipVolumeCheck = market.platform === 'sxbet';
+  const lowVolumeFloor  = market.platform === 'azuro';
+  const volumeFloor     = lowVolumeFloor ? 100 : MIN_VOLUME_USD;
+  const liquidityOk     = skipVolumeCheck || effectiveVolume >= volumeFloor;
   const timeOk = hoursToClose >= MIN_HOURS && hoursToClose <= MAX_HOURS;
   const is_actionable = liquidityOk && timeOk;
 

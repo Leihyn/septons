@@ -1,6 +1,19 @@
 import { runAgentLoop, type AgentLoopResult } from '../lib/claude';
+import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 import { log } from '../lib/logger';
-import type { Tool } from './types';
+import type { Tool, ToolDefinition } from './types';
+
+// Convert our neutral ToolDefinition (Anthropic-shaped) to OpenAI's format
+function toOpenAITool(def: ToolDefinition): ChatCompletionTool {
+  return {
+    type: 'function',
+    function: {
+      name:        def.name,
+      description: def.description,
+      parameters:  def.input_schema as Record<string, unknown>,
+    },
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Base Agent
@@ -31,7 +44,7 @@ export abstract class Agent {
       const result = await runAgentLoop({
         system: this.systemPrompt,
         messages: [{ role: 'user', content: message }],
-        tools: this.tools.map(t => t.definition),
+        tools: this.tools.map(t => toOpenAITool(t.definition)),
         executeTool: (name, input) => {
           const tool = this.tools.find(t => t.definition.name === name);
           if (!tool) throw new Error(`Agent "${this.name}" has no tool named "${name}"`);

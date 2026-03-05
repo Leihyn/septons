@@ -1,20 +1,14 @@
 // ============================================================================
 // Portfolio Manager Agent
 //
-// Autonomously analyzes the leaderboard and maintains AI-recommended
-// portfolio allocations for users who have delegated their copy trading.
-//
-// Architecture:
-//   Analysis is fully autonomous — Claude evaluates traders and writes
-//   recommendations to agent_allocations.
-//   Execution requires one user approval — the frontend reads recommendations
-//   and presents a "Apply Portfolio" button that batches the vault calls.
-//   (Phase 8 adds an on-chain executor role for full autonomy.)
+// Autonomously maintains AI-recommended copy trading portfolios for users
+// who have delegated their funds. Uses no reputation scores — instead,
+// Claude reasons directly about trader history and signal alignment.
 //
 // Entry points:
-//   rebalanceUser(address)  — triggered on-demand or by delegation event
-//   rebalanceAll()          — daily cron, sweeps all active delegations
-//   onSignal(signal)        — reacts to high-confidence Scout signals
+//   rebalanceUser(address, traderAddresses)  triggered on-demand
+//   rebalanceAll()                           daily cron
+//   onSignal(signal)                         reacts to high-confidence signals
 // ============================================================================
 
 import { Agent } from '../../core/agent';
@@ -23,36 +17,35 @@ import type { SignalNewEvent } from '../../core/types';
 import { buildTools } from './tools';
 import { db } from '../../lib/supabase';
 
-const SYSTEM_PROMPT = `You are the Portfolio Manager for Septons, an AI-native prediction market protocol.
+const SYSTEM_PROMPT = `You are the Portfolio Manager for Septons, an AI-native prediction market platform.
 
-Your job: analyze the leaderboard of top prediction market traders and generate optimal
-copy trading portfolios for users who have delegated their funds to you.
+Your job: maintain optimal copy trading portfolios for users who have delegated their funds.
+You work from raw data — no composite scores, no formulas. Claude's reasoning IS the evaluation.
 
-For each user you manage:
-1. Call get_leaderboard to see the top traders (min score 200)
-2. Call analyze_trader on the top 8–10 candidates
-3. Review their quality evaluation (skill, activity, consistency, diversity)
-4. Decide: who to follow, at what allocation %
-5. Call get_current_portfolio to see what the user currently has
-6. Call update_allocation for each trader that should be followed
-7. Call remove_allocation for any previously-followed traders no longer qualifying
+Process for each user:
+1. Call get_current_portfolio to see what they currently have
+2. Call get_active_signals to understand what the market intelligence system sees right now
+3. For each trader in the current portfolio, call get_trader_stats to see their recent activity
+4. Reason about thesis alignment: is each trader's open positions going WITH or AGAINST the signals?
+5. Call update_allocation for traders whose thesis aligns with signals and have decent recent form
+6. Call remove_allocation for traders whose positions contradict the signals or who have gone cold
 
-Portfolio construction rules:
-- 3–5 positions per user (diversified, not over-concentrated)
-- No single trader > 40% allocation
-- Total allocations must sum to ≤ 100%
-- Only follow traders with recommendation = 'follow' (quality_score ≥ 0.60)
-- Drop traders immediately if their recent win rate fell below 50% or they've gone inactive
+Thesis alignment reasoning:
+- If Scout signals YES on a market and a trader is currently long YES → aligned, keep/increase
+- If Scout signals NO at 88% confidence and a trader is long YES → misaligned, reduce/remove
+- If a trader has no open positions → neutral, hold unless recent win rate is poor
+- Weight higher-confidence signals more heavily in your reasoning
 
-Allocation weighting:
-- Weight proportionally to quality_score × septon_score
-- Round to nearest 5% for clean UX (e.g. 25%, 30%, 20%)
+Portfolio rules:
+- 3–5 positions per user (diversification reduces concentration risk)
+- No single trader above 40% allocation
+- Total allocations ≤ 100%
+- Be explicit in reasoning: cite the specific signal and the trader's specific open position
 
 Return a concise summary:
-- How many traders evaluated
-- Who was added, who was removed, who was kept
-- Total allocation % for this user
-- Any warnings (e.g. not enough qualifying traders found)`;
+- Traders evaluated, signals reviewed
+- Who was kept (and why), who was removed (and why)
+- Total allocation % for this user`;
 
 export class PortfolioManager extends Agent {
   readonly name = 'portfolio-manager';
@@ -66,14 +59,17 @@ export class PortfolioManager extends Agent {
 
   // ── Per-user rebalance ───────────────────────────────────────────────────
 
-  async rebalanceUser(userAddress: string): Promise<void> {
+  async rebalanceUser(userAddress: string, knownTraders: string[] = []): Promise<void> {
     console.log(`[PortfolioManager] Rebalancing portfolio for ${userAddress}`);
 
+    const traderCtx = knownTraders.length
+      ? `\n\nKnown traders to evaluate: ${knownTraders.join(', ')}`
+      : '';
+
     const message =
-      `Rebalance the copy trading portfolio for user: ${userAddress}\n\n` +
-      `Follow the full process: get_leaderboard → analyze top candidates → ` +
-      `get_current_portfolio → update or remove allocations as needed. ` +
-      `Ensure the final portfolio has 3–5 positions summing to ≤ 100%.`;
+      `Rebalance the copy trading portfolio for user: ${userAddress}${traderCtx}\n\n` +
+      `Follow the full process: get_current_portfolio → get_active_signals → ` +
+      `get_trader_stats for each tracked trader → update or remove allocations based on thesis alignment.`;
 
     await this.run(message, { maxIterations: 20, maxTokens: 4096 });
   }
@@ -83,10 +79,9 @@ export class PortfolioManager extends Agent {
   async rebalanceAll(): Promise<void> {
     console.log('[PortfolioManager] Daily rebalance started');
 
-    // Find all distinct users with active allocations
-    const { data: delegators, error } = await db
+    const { data: rows, error } = await db
       .from('agent_allocations')
-      .select('user_address')
+      .select('user_address, trader_address')
       .eq('is_active', true);
 
     if (error) {
@@ -94,15 +89,21 @@ export class PortfolioManager extends Agent {
       return;
     }
 
-    const users = [...new Set((delegators ?? []).map(d => d.user_address))];
-    console.log(`[PortfolioManager] Rebalancing ${users.length} user(s)`);
+    // Group trader addresses per user
+    const byUser = new Map<string, string[]>();
+    for (const row of rows ?? []) {
+      const traders = byUser.get(row.user_address) ?? [];
+      traders.push(row.trader_address);
+      byUser.set(row.user_address, traders);
+    }
 
-    for (const address of users) {
+    console.log(`[PortfolioManager] Rebalancing ${byUser.size} user(s)`);
+
+    for (const [address, traders] of byUser) {
       try {
-        await this.rebalanceUser(address);
+        await this.rebalanceUser(address, traders);
       } catch (err) {
         console.error(`[PortfolioManager] rebalanceUser(${address}) failed:`, err);
-        // Continue with next user — one failure doesn't block the rest
       }
     }
 
@@ -112,26 +113,30 @@ export class PortfolioManager extends Agent {
   // ── Signal reaction ──────────────────────────────────────────────────────
 
   async onSignal(event: SignalNewEvent): Promise<void> {
-    // Portfolio Manager reacts only to high-confidence signals on real-money platforms.
-    // Low-confidence signals or play-money platforms (manifold, metaculus) are ignored.
-    const realMoneyPlatforms = ['polymarket', 'pancakeswap', 'azuro', 'drift'];
+    const realMoneyPlatforms = ['polymarket', 'pancakeswap', 'azuro', 'drift', 'truthbounty'];
     if (!realMoneyPlatforms.includes(event.platform)) return;
-    if (event.confidence < 0.80) return; // only act on very strong signals
+    if (event.confidence < 0.80) return;
 
-    console.log(`[PortfolioManager] High-confidence signal on ${event.platform} — triggering targeted review`);
+    console.log(`[PortfolioManager] High-confidence signal on ${event.platform} (${event.direction} @ ${event.confidence}) — triggering targeted review`);
 
-    // Find users who have allocations on traders active on this platform
     const { data: affected } = await db
       .from('agent_allocations')
-      .select('user_address')
+      .select('user_address, trader_address')
       .eq('platform', event.platform)
       .eq('is_active', true);
 
-    const users = [...new Set((affected ?? []).map(d => d.user_address))];
-    if (!users.length) return;
+    // Group by user
+    const byUser = new Map<string, string[]>();
+    for (const row of affected ?? []) {
+      const traders = byUser.get(row.user_address) ?? [];
+      traders.push(row.trader_address);
+      byUser.set(row.user_address, traders);
+    }
 
-    for (const address of users) {
-      await this.rebalanceUser(address).catch(err =>
+    if (!byUser.size) return;
+
+    for (const [address, traders] of byUser) {
+      await this.rebalanceUser(address, traders).catch(err =>
         console.error(`[PortfolioManager] Signal-triggered rebalance failed for ${address}:`, err)
       );
     }

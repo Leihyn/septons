@@ -1,14 +1,23 @@
-import type Anthropic from '@anthropic-ai/sdk';
-
 // ---------------------------------------------------------------------------
 // Tool
 // ---------------------------------------------------------------------------
-// Bundles an Anthropic-compatible tool definition with its executor function.
-// Every agent holds an array of these — the definition goes to Claude, the
-// execute function is called when Claude requests it.
+// Bundles a tool definition with its executor function.
+// Definition shape matches both Anthropic and OpenAI function calling schemas
+// (Anthropic uses input_schema, which we convert to OpenAI parameters in the
+// LLM client layer — agent code never needs to know which provider is active).
 // ---------------------------------------------------------------------------
+export interface ToolDefinition {
+  name: string;
+  description?: string;
+  input_schema: {
+    type: 'object';
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
 export interface Tool {
-  definition: Anthropic.Tool;
+  definition: ToolDefinition;
   execute(input: Record<string, unknown>): Promise<unknown>;
 }
 
@@ -21,6 +30,9 @@ export interface SignalNewEvent {
   marketId: string;
   direction: string;
   confidence: number;
+  outcome?: string;
+  current_price?: number;
+  target_price?: number;
 }
 
 export interface PositionResolvedEvent {

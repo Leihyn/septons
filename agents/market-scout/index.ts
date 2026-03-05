@@ -3,7 +3,7 @@
 //
 // Runs on a cron schedule (every 15 minutes by default).
 // Each tick:
-//   1. Fetches open markets from Polymarket, Manifold, Metaculus
+//   1. Fetches open markets from Polymarket, Kalshi, Azuro, SX Bet, Limitless
 //   2. Scores each market deterministically
 //   3. Feeds the top-scoring actionable markets to Claude
 //   4. Claude calls store_signal for markets where it has a directional view
@@ -18,37 +18,47 @@ import type { Tool } from '../../core/types';
 import { buildTools } from './tools';
 import { fetchMarkets, SUPPORTED_PLATFORMS } from './fetchers';
 import { scoreAndFilter } from './scorer';
+import { fetchHeadlines, formatHeadlines } from '../../lib/news';
 
-const SYSTEM_PROMPT = `You are the Market Scout for Septons, an AI-native prediction market protocol.
+const SYSTEM_PROMPT = `You are the Market Scout for Septons, an AI-native prediction market signal engine.
 
-Your role: scan open prediction markets and identify ones where the current market probability appears meaningfully mispriced relative to true probability — generating actionable trading signals.
+Your job: for every market provided, estimate the true price and generate a BUY or SELL signal wherever the market is mispriced by 5+ percentage points.
 
-Your process each tick:
-1. Call fetch_markets to retrieve open markets (use the default platforms)
-2. Call score_market on markets that look interesting based on their title and probability
-3. For markets where ALL of these are true:
-   - is_actionable = true
-   - You have a genuine directional view based on your knowledge
-   - Your confidence >= 0.65
-   Call store_signal with your direction, confidence, and reasoning.
+## The model
 
-Prioritise markets with:
-- High liquidity (reduces slippage for the Autonomous Trader)
-- 24–168 hours to close (time to act, not too distant)
-- Probability that seems off given what you know about the topic
+Every prediction market is just a price between 0¢ and 100¢ on a specific outcome.
+- Market price 63¢ means the crowd thinks there's a 63% chance of that outcome.
+- If YOU think the true probability is 78%, the market is mispriced by 15pp — that's an edge.
+- Generate a signal: BUY at 63¢ (target 78¢, +15pp edge).
 
-Do NOT signal on:
-- Markets you have no real knowledge about (sports outcomes, local events, niche topics)
-- Markets where the current probability already seems fair
-- Markets with probability < 0.05 or > 0.95 (too certain, little edge)
-- Markets closing in < 6 hours (not enough time)
-- Manifold markets unless the question is exceptionally clear (play money, lower weight)
+## How to call store_signal
 
-After processing, return a concise summary:
-- Total markets scanned
-- Markets evaluated with score_market
-- Signals generated (count + brief description of each)
-- Any notable markets you chose NOT to signal and why`;
+For each market with edge >= 5pp:
+- direction: "BUY" if your estimate > market price, "SELL" if lower
+- outcome: what exactly to buy/sell
+  - Binary markets (Will X happen?): "YES" or "NO"
+  - Multi-outcome markets (What will X say/do?): the specific option label (e.g. "TRUMP", "NATO")
+  - Sports markets: the team or player name (e.g. "Arsenal", "Djokovic")
+- current_price: the market's price (0.0–1.0, from the probability field)
+- target_price: your estimated true probability (0.0–1.0)
+- confidence: how certain you are in your OWN estimate
+  - 0.55–0.65: directional lean, moderate uncertainty
+  - 0.65–0.80: clear view, good public information basis
+  - 0.80–0.95: high conviction
+  - 0.95+: near-certain (mathematical or factual basis)
+- reasoning: "Market prices X at 63¢. I estimate 78¢ because [reason]."
+
+## Coverage
+
+Signal on ALL markets and ALL platforms — polymarket, kalshi, sxbet, azuro, limitless.
+- Sports: use general knowledge of teams, recent form, head-to-head records
+- Multi-outcome (Kalshi mentions markets): evaluate EACH sub-contract independently
+- Extreme odds (95%+ or 5%-): signal if your estimate differs — edge exists at any price
+- Only skip if you have literally no basis to form any estimate
+
+## Goal
+
+Maximum coverage. A 0.60 confidence signal is valuable. Users filter by confidence — your job is to evaluate every market and price it honestly.`;
 
 export class MarketScout extends Agent {
   readonly name = 'market-scout';
@@ -69,13 +79,14 @@ export class MarketScout extends Agent {
     const start = Date.now();
     console.log('[MarketScout] Tick started');
 
-    // ── Pre-filter: deterministic scoring before Claude ────────────────────
-    // This keeps token usage low — Claude only sees the top 20 candidates,
-    // not all 90+ raw markets.
-    const allMarkets = await fetchMarkets(SUPPORTED_PLATFORMS, 30);
+    // ── Fetch news context + markets in parallel ───────────────────────────
+    const [allMarkets, headlines] = await Promise.all([
+      fetchMarkets(SUPPORTED_PLATFORMS, 50),
+      fetchHeadlines(20),
+    ]);
     const candidates = scoreAndFilter(allMarkets).slice(0, 20);
 
-    console.log(`[MarketScout] ${allMarkets.length} markets fetched → ${candidates.length} actionable candidates`);
+    console.log(`[MarketScout] ${allMarkets.length} markets fetched → ${candidates.length} actionable candidates | ${headlines.length} headlines loaded`);
 
     if (candidates.length === 0) {
       console.log('[MarketScout] No actionable candidates this tick');
@@ -89,7 +100,8 @@ export class MarketScout extends Agent {
       id: market.id,
       platform: market.platform,
       title: market.title,
-      probability: market.probability,
+      current_price: market.probability,
+      outcome: market.outcome ?? (market.platform === 'sxbet' || market.platform === 'azuro' ? 'team' : 'YES'),
       volume_usd: market.volume_usd,
       liquidity_usd: market.liquidity_usd,
       closes_at: market.closes_at,
@@ -103,17 +115,38 @@ export class MarketScout extends Agent {
       },
     }));
 
-    const message =
-      `Here are the top ${candidates.length} actionable prediction markets identified this tick.\n\n` +
-      `Markets (pre-scored, all pass minimum thresholds):\n` +
-      JSON.stringify(candidatesSummary, null, 2) + '\n\n' +
-      `For any market where you have a genuine directional view with confidence >= 0.65, ` +
-      `call store_signal. You may also call score_market if you want the full breakdown ` +
-      `for a specific market before deciding. Process all candidates and return a summary.`;
+    const newsContext = formatHeadlines(headlines);
 
-    const result = await this.run(message, { maxIterations: 15, maxTokens: 4096 });
+    // Process in batches of 10 — keeps token usage within Cerebras rate limits
+    const BATCH_SIZE = 10;
+    let totalTokens = 0;
+    const batchResults: string[] = [];
+
+    for (let i = 0; i < candidatesSummary.length; i += BATCH_SIZE) {
+      const batch = candidatesSummary.slice(i, i + BATCH_SIZE);
+      const batchNum = Math.floor(i / BATCH_SIZE) + 1;
+      const totalBatches = Math.ceil(candidatesSummary.length / BATCH_SIZE);
+
+      const message =
+        (newsContext && i === 0 ? newsContext + '\n\n' : '') +
+        `Batch ${batchNum}/${totalBatches} — ${batch.length} markets.\n\n` +
+        `For EACH market: estimate the true probability, compare to current_price in the data, ` +
+        `call store_signal if gap >= 5pp.\n\n` +
+        `IMPORTANT: always use the current_price value from the data below — never invent it.\n\n` +
+        JSON.stringify(batch, null, 2) + '\n\n' +
+        `Process all ${batch.length} markets. Min confidence: 0.55.`;
+
+      const result = await this.run(message, { maxIterations: 25, maxTokens: 4096 });
+      totalTokens += result.tokensUsed;
+      batchResults.push(`B${batchNum}: ${result.result.slice(0, 120)}`);
+
+      // Pause between batches to stay within Cerebras rate limits
+      if (i + BATCH_SIZE < candidatesSummary.length) {
+        await new Promise(r => setTimeout(r, 15000));
+      }
+    }
 
     const elapsed = Date.now() - start;
-    console.log(`[MarketScout] Tick complete in ${elapsed}ms (${result.tokensUsed} tokens)\n${result.result}`);
+    console.log(`[MarketScout] Tick complete in ${elapsed}ms (${totalTokens} tokens)\n${batchResults.join('\n---\n')}`);
   }
 }
