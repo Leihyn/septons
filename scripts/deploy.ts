@@ -66,7 +66,7 @@ async function deploy(
 // ─── ABIs (minimal for deploy args encoding) ──────────────────────────────
 
 const REGISTRY_ABI = parseAbi(['constructor(address _backend)']);
-const LEDGER_ABI   = parseAbi(['constructor(address functionsRouter, address _signalAutomation, string _resolveSource)']);
+const LEDGER_ABI   = parseAbi(['constructor(address functionsRouter, address _signalAutomation, address _signalRegistry, string _resolveSource)']);
 const AUTOMATION_ABI = parseAbi(['constructor(address _registry, address _ledger, uint64 _subscriptionId, bytes32 _donId, uint32 _gasLimit)']);
 const CONSUMER_ABI = parseAbi(['constructor(address ccipRouter, address _trustedSender)']);
 const MOCK_ABI     = parseAbi(['constructor()']);
@@ -155,6 +155,7 @@ async function main() {
     [
       FUNCTIONS_ROUTER_BSC,
       account.address, // signalAutomation = deployer for now (update after Automation deploys)
+      registryAddress,
       resolveSource,
     ],
     'AccuracyLedger'

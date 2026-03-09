@@ -1,82 +1,240 @@
 import Shell from '@/components/Shell';
-import { fetchHealth, fetchAgentLogs, relativeTime } from '@/lib/api';
+import { fetchSignals, fetchPositions, relativeTime } from '@/lib/api';
+import type { Signal, Position } from '@/lib/api';
 
-const AGENT_META: Record<string, { desc: string; detail: string; cron: string }> = {
-  'market-scout':        { desc: 'Identifies mispriced markets across protocols.',   cron: '*/5 * * * *',  detail: 'Fetches open markets every 5 minutes, analyses pool splits, momentum, and matched news headlines. Generates directional signals with confidence scores. High-confidence signals are committed onchain before markets resolve — accuracy is verified by Chainlink, not self-reported.' },
-  'autonomous-trader':   { desc: 'Executes signals on supported DeFi protocols.',    cron: '*/5 * * * *',  detail: 'Reads active signals and places bets through the configured ProtocolAdapter on DeFi prediction markets (Azuro, SX Bet, Limitless). Applies risk limits, monitors open positions, and claims resolved winnings. Operates in simulation mode by default.' },
-  'portfolio-manager':   { desc: 'Allocates based on signal alignment.',             cron: '0 0 * * *',    detail: 'Reviews active signals and open positions to recommend capital allocation. Cross-references trader activity against live Market Scout signals to assess thesis alignment. Updates recommendations daily.' },
-  'intelligence-advisor':{ desc: 'Natural language Q&A on signals and positions.',   cron: 'on-demand',    detail: 'Answers questions about active signals, open positions, and portfolio allocation using live database context. No cached answers — every response reflects the current state of the system.' },
-};
+export const dynamic = 'force-dynamic';
 
-export default async function AgentsPage() {
-  let health = null;
-  let logs = null;
-  try { health = await fetchHealth(); }    catch { /* ignore */ }
-  try { logs   = await fetchAgentLogs(); } catch { /* ignore */ }
+const EXPLORER_BASE = process.env.EXPLORER_URL?.replace(/\/address\/.*$/, '').replace(/\/$/, '')
+  ?? process.env.TENDERLY_EXPLORER_URL?.replace(/\/address\/.*$/, '').replace(/\/$/, '')
+  ?? 'https://sepolia.etherscan.io';
 
-  const statuses = health?.agents ?? {};
-  const recentLogs = (logs?.logs ?? []) as Array<{ agent_name: string; action: string; created_at: string; error?: string; duration_ms?: number }>;
+const REGISTRY_ADDRESS = process.env.SIGNAL_REGISTRY_ADDRESS ?? '0xbb6856f264cb2725ed39b0a95857cfba8ad0e3bd';
+const LEDGER_ADDRESS = process.env.ACCURACY_LEDGER_ADDRESS ?? '';
+
+interface PipelineRow {
+  signal: Signal;
+  position: Position | null;
+}
+
+function matchSignalToPosition(signal: Signal, positions: Position[]): Position | null {
+  // Positions store market_id as "polymarket-{signal.market_id}" or similar
+  return positions.find(p =>
+    p.market_id.includes(signal.market_id) ||
+    signal.market_id.includes(p.market_id.replace(/^polymarket-/, ''))
+  ) ?? null;
+}
+
+function outcomeLabel(pos: Position): { text: string; cls: string } {
+  if (pos.status === 'won') return { text: `Won +${pos.pnl?.toFixed(2)}`, cls: 'pipeline-outcome--won' };
+  if (pos.status === 'lost') return { text: `Lost ${pos.pnl?.toFixed(2)}`, cls: 'pipeline-outcome--lost' };
+  if (pos.status === 'claimed') return { text: `Claimed +${pos.pnl?.toFixed(2)}`, cls: 'pipeline-outcome--won' };
+  return { text: 'Open', cls: 'pipeline-outcome--open' };
+}
+
+export default async function PipelinePage() {
+  let signals: Signal[] = [];
+  let positions: Position[] = [];
+  let fetchError = false;
+
+  try {
+    const [sigRes, posRes] = await Promise.all([
+      fetchSignals({ limit: 50 }),
+      fetchPositions({ limit: 100 }),
+    ]);
+    signals = sigRes.signals;
+    positions = posRes.positions;
+  } catch {
+    fetchError = true;
+  }
+
+  // Build pipeline rows: signals that have on-chain commits or positions
+  const rows: PipelineRow[] = signals
+    .filter(s => s.onchain_tx_hash || s.signal_registry_id)
+    .map(s => ({
+      signal: s,
+      position: matchSignalToPosition(s, positions),
+    }))
+    .sort((a, b) => {
+      // Resolved first, then by date
+      const aResolved = a.position && a.position.status !== 'open' ? 0 : 1;
+      const bResolved = b.position && b.position.status !== 'open' ? 0 : 1;
+      if (aResolved !== bResolved) return aResolved - bResolved;
+      return new Date(b.signal.created_at).getTime() - new Date(a.signal.created_at).getTime();
+    });
+
+  // Stats
+  const committed = rows.length;
+  const traded = rows.filter(r => r.position).length;
+  const resolved = rows.filter(r => r.position && r.position.status !== 'open').length;
+  const won = rows.filter(r => r.position?.status === 'won' || r.position?.status === 'claimed').length;
+  const totalPnl = rows.reduce((s, r) => s + (r.position?.pnl ?? 0), 0);
 
   return (
-    <Shell pageTitle="Agents">
-      <div style={{ marginBottom: 'var(--sp-8)', paddingBottom: 'var(--sp-6)', borderBottom: '1px solid var(--border-faint)' }}>
-        <h1>Agents</h1>
-        <p style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4 }}>
-          Market Scout generates signals. Three agents act on them.
-        </p>
-      </div>
+    <Shell pageTitle="Pipeline">
+      <div className="sub-page page-in">
+        <div className="page-header">
+          <div className="page-header-title">SIGNAL_PIPELINE // PROOF CHAIN</div>
+          <div className="page-header-desc">
+            Every signal follows the same path: detected by Market Scout, committed on-chain to SignalRegistry,
+            traded by Autonomous Trader, then resolved against the real market outcome. Every step is verifiable.
+          </div>
+        </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-4)' }}>
-        {Object.entries(AGENT_META).map(([key, meta]) => {
-          const agentInfo = statuses[key];
-          const status    = agentInfo?.status ?? 'idle';
-          const active    = status === 'running';
-          const error     = status === 'error';
-          const agentLogs = recentLogs.filter(l => l.agent_name === key).slice(0, 3);
+        {fetchError && (
+          <div className="error-banner" role="alert">
+            Cannot reach API. Is the server running on port 3005?
+          </div>
+        )}
 
-          return (
-            <div className="bento-cell" key={key} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                <div>
-                  <div style={{ fontFamily: 'var(--font-serif)', fontSize: 18, marginBottom: 4 }}>
-                    {key.split('-').map(w => w[0].toUpperCase() + w.slice(1)).join(' ')}
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{meta.desc}</div>
-                </div>
-                <span className={`badge ${active ? 'active' : error ? 'warn' : 'idle'}`}>
-                  {status}
-                </span>
-              </div>
+        {/* Pipeline flow diagram */}
+        <div className="pipeline-flow-bar">
+          <div className="pipeline-flow-step">
+            <span className="pipeline-flow-num">1</span>
+            <span className="pipeline-flow-label">Scout detects signal</span>
+          </div>
+          <span className="pipeline-flow-arrow">&rarr;</span>
+          <div className="pipeline-flow-step">
+            <span className="pipeline-flow-num">2</span>
+            <span className="pipeline-flow-label">Commit to SignalRegistry</span>
+          </div>
+          <span className="pipeline-flow-arrow">&rarr;</span>
+          <div className="pipeline-flow-step">
+            <span className="pipeline-flow-num">3</span>
+            <span className="pipeline-flow-label">Trader places position</span>
+          </div>
+          <span className="pipeline-flow-arrow">&rarr;</span>
+          <div className="pipeline-flow-step">
+            <span className="pipeline-flow-num">4</span>
+            <span className="pipeline-flow-label">Market resolves</span>
+          </div>
+        </div>
 
-              <p style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>{meta.detail}</p>
+        {/* Stats */}
+        <div className="stats-strip">
+          <div className="stats-strip-cell">
+            <div className="stats-strip-label">Committed on-chain</div>
+            <div className={`stats-strip-value${committed > 0 ? ' accent' : ''}`}>{committed}</div>
+          </div>
+          <div className="stats-strip-cell">
+            <div className="stats-strip-label">Traded</div>
+            <div className="stats-strip-value">{traded}</div>
+          </div>
+          <div className="stats-strip-cell">
+            <div className="stats-strip-label">Resolved</div>
+            <div className="stats-strip-value">{resolved}</div>
+          </div>
+          <div className="stats-strip-cell">
+            <div className="stats-strip-label">Win rate</div>
+            <div className="stats-strip-value" style={{ color: resolved > 0 ? 'var(--accent)' : undefined }}>
+              {resolved > 0 ? `${won}/${resolved}` : '--'}
+            </div>
+          </div>
+          <div className="stats-strip-cell">
+            <div className="stats-strip-label">Total PnL</div>
+            <div className="stats-strip-value" style={{ color: totalPnl >= 0 ? 'var(--accent)' : 'var(--err)' }}>
+              {totalPnl === 0 ? '--' : `${totalPnl >= 0 ? '+' : ''}${totalPnl.toFixed(2)}`}
+            </div>
+          </div>
+        </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 'var(--sp-3)', borderTop: '1px solid var(--border-faint)', paddingTop: 'var(--sp-3)' }}>
-                <div>
-                  <span style={{ display: 'block', fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 2 }}>Schedule</span>
-                  <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{meta.cron}</span>
-                </div>
-                <div>
-                  <span style={{ display: 'block', fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 2 }}>Last activity</span>
-                  <span style={{ fontSize: 11, color: 'var(--text-2)', fontVariantNumeric: 'tabular-nums' }}>
-                    {agentLogs[0] ? relativeTime(agentLogs[0].created_at) : '—'}
+        {/* Contract links */}
+        <div className="pipeline-contracts">
+          <a href={`${EXPLORER_BASE}/address/${REGISTRY_ADDRESS}#readContract`}
+            target="_blank" rel="noopener noreferrer" className="pipeline-contract-link">
+            Verify signals on-chain
+          </a>
+          {LEDGER_ADDRESS && (
+            <a href={`${EXPLORER_BASE}/address/${LEDGER_ADDRESS}#readContract`}
+              target="_blank" rel="noopener noreferrer" className="pipeline-contract-link">
+              Verify accuracy on-chain
+            </a>
+          )}
+        </div>
+
+        {/* Pipeline table */}
+        {rows.length === 0 ? (
+          <div className="empty-state">
+            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <path d="M4 16h6l4-8 4 16 4-8h6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+            <p style={{ fontSize: 12 }}>No committed signals yet</p>
+            <p style={{ fontSize: 11, color: 'var(--text-3)' }}>
+              Signals appear here after Market Scout commits them to SignalRegistry on Sepolia.
+            </p>
+          </div>
+        ) : (
+          <div className="data-table">
+            <div className="data-table-header" style={{ gridTemplateColumns: '1fr 60px 80px 90px 85px 65px', gap: 'var(--sp-3)' }}>
+              <span>Market</span>
+              <span>Direction</span>
+              <span>On-chain</span>
+              <span>Position</span>
+              <span>Outcome</span>
+              <span>Age</span>
+            </div>
+
+            {rows.map(({ signal: s, position: p }) => {
+              const isBuy = ['BUY', 'YES', 'BULL', 'OVER'].includes(s.direction);
+              const txUrl = s.onchain_tx_hash ? `${EXPLORER_BASE}/tx/${s.onchain_tx_hash}` : null;
+              const outcome = p ? outcomeLabel(p) : null;
+
+              return (
+                <div key={s.id} className="data-table-row" style={{ gridTemplateColumns: '1fr 60px 80px 90px 85px 65px' }}>
+                  {/* Market */}
+                  <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {s.market_title ?? s.market_id}
+                  </span>
+
+                  {/* Direction */}
+                  <span>
+                    <span className={`dir-chip ${isBuy ? 'bull' : 'bear'}`}>
+                      {isBuy ? 'YES' : 'NO'}
+                    </span>
+                  </span>
+
+                  {/* On-chain commit */}
+                  <span>
+                    {txUrl ? (
+                      <a href={txUrl} target="_blank" rel="noopener noreferrer" className="chain-link">
+                        Verified
+                      </a>
+                    ) : s.signal_registry_id ? (
+                      <span style={{ fontSize: 10, color: 'var(--text-3)' }}>Registered</span>
+                    ) : (
+                      <span className="chain-none">--</span>
+                    )}
+                  </span>
+
+                  {/* Position */}
+                  <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
+                    {p ? (
+                      <span>
+                        {p.amount} {p.currency}
+                        {p.is_simulation && <span style={{ fontSize: 9, color: 'var(--text-3)', marginLeft: 4 }}>testnet</span>}
+                      </span>
+                    ) : (
+                      <span style={{ color: 'var(--text-3)', fontSize: 10 }}>No trade</span>
+                    )}
+                  </span>
+
+                  {/* Outcome */}
+                  <span>
+                    {outcome ? (
+                      <span className={outcome.cls} style={{ fontSize: 11 }}>{outcome.text}</span>
+                    ) : (
+                      <span style={{ color: 'var(--text-3)', fontSize: 10 }}>--</span>
+                    )}
+                  </span>
+
+                  {/* Age */}
+                  <span style={{ fontSize: 11, color: 'var(--text-3)', fontVariantNumeric: 'tabular-nums' }}>
+                    {relativeTime(s.created_at)}
                   </span>
                 </div>
-              </div>
-
-              {agentLogs.length > 0 && (
-                <div style={{ borderTop: '1px solid var(--border-faint)', paddingTop: 'var(--sp-3)' }}>
-                  <span style={{ display: 'block', fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 'var(--sp-2)' }}>Recent activity</span>
-                  {agentLogs.map((l, i) => (
-                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: l.error ? 'var(--err)' : 'var(--text-2)', padding: '3px 0', borderBottom: i < agentLogs.length - 1 ? '1px solid var(--border-faint)' : 'none' }}>
-                      <span>{l.action}</span>
-                      <span style={{ color: 'var(--text-3)', fontVariantNumeric: 'tabular-nums' }}>{relativeTime(l.created_at)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+              );
+            })}
+          </div>
+        )}
       </div>
     </Shell>
   );

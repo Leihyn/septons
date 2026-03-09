@@ -1,0 +1,8 @@
+{
+  "schedule": "*/10 * * * *",
+  "septonsApiUrl": "https://api.septons.com",
+  "septonsApiKey": "",
+  "signalRegistryAddress": "0xbb6856f264cb2725ed39b0a95857cfba8ad0e3bd",
+  "chainSelectorName": "ethereum-testnet-sepolia",
+  "gasLimit": "500000"
+}

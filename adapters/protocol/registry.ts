@@ -22,8 +22,9 @@ import { AzuroAdapter }       from './azuro';
 import { KalshiAdapter }      from './kalshi';
 import { SXBetAdapter }       from './sxbet';
 import { LimitlessAdapter }   from './limitless';
+import { PolymarketAdapter }  from './polymarket';
 
-export type AdapterName = 'pancakeswap' | 'truthbounty' | 'azuro' | 'kalshi' | 'sxbet' | 'limitless';
+export type AdapterName = 'pancakeswap' | 'truthbounty' | 'azuro' | 'kalshi' | 'sxbet' | 'limitless' | 'polymarket';
 
 type AdapterFactory = () => ProtocolAdapter;
 
@@ -34,6 +35,7 @@ const registry = new Map<AdapterName, AdapterFactory>([
   ['kalshi',      () => new KalshiAdapter()],
   ['sxbet',       () => new SXBetAdapter()],
   ['limitless',   () => new LimitlessAdapter()],
+  ['polymarket',  () => new PolymarketAdapter()],
 ]);
 
 /**

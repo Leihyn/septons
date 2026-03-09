@@ -36,6 +36,14 @@ const DEMO_HEADLINES: Record<string, { title: string; source: string; publishedA
     { title: 'Sam Altman: "GPT-5 will ship when it is ready" — no March commitment', source: 'theverge.com', publishedAt: '2026-03-02T14:00:00Z', url: 'https://theverge.com' },
     { title: 'Anthropic Claude 4 challenges GPT-5 narrative — model race heating up', source: 'wired.com', publishedAt: '2026-03-04T10:00:00Z', url: 'https://wired.com' },
   ],
+  'crude oil|oil|cl ': [
+    { title: 'Oil prices surge past $79 on Middle East tensions, OPEC+ holds output steady', source: 'reuters.com', publishedAt: '2026-03-05T08:00:00Z', url: 'https://reuters.com' },
+    { title: 'EIA: US crude inventories draw 2.1M barrels — bullish for March contracts', source: 'bloomberg.com', publishedAt: '2026-03-04T15:00:00Z', url: 'https://bloomberg.com' },
+  ],
+  'paradex|token|launch': [
+    { title: 'Paradex teases "something big" on X — community speculates token launch', source: 'theblock.co', publishedAt: '2026-03-04T12:00:00Z', url: 'https://theblock.co' },
+    { title: 'DeFi protocol Paradex sees 400% volume spike ahead of rumored airdrop', source: 'coindesk.com', publishedAt: '2026-03-05T09:00:00Z', url: 'https://coindesk.com' },
+  ],
 };
 
 function matchHeadlines(title: string) {

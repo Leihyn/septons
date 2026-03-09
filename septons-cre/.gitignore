@@ -1,0 +1,6 @@
+.env
+node_modules/
+signal-recorder/node_modules/
+signal-recorder/.cre_build_tmp.js
+contracts/cache/
+contracts/out/

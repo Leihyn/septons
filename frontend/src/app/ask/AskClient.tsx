@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { useAccount } from 'wagmi';
 
 interface Message {
   role: 'user' | 'ai';
@@ -15,17 +16,17 @@ function fmt(d: Date) {
 const PLACEHOLDER_ADDRESS = '0x0000000000000000000000000000000000000000';
 
 export default function AskClient() {
+  const { address: walletAddress } = useAccount();
   const [messages, setMessages] = useState<Message[]>([
     {
       role: 'ai',
-      content: "Hello. I'm your Intelligence Advisor. I have access to your open positions, active Market Scout signals, and your copy trading portfolio. What would you like to know?",
+      content: "Hello. I'm your Intelligence Advisor. I have access to your open positions, active Market Scout signals, and vault performance. What would you like to know?",
       ts: new Date(),
     },
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [address, setAddress] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -54,7 +55,7 @@ export default function AskClient() {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
-          body: JSON.stringify({ address: address || PLACEHOLDER_ADDRESS, message: msg }),
+          body: JSON.stringify({ address: walletAddress ?? PLACEHOLDER_ADDRESS, message: msg }),
         }
       );
 
@@ -83,30 +84,13 @@ export default function AskClient() {
 
   return (
     <div style={{ maxWidth: 760 }}>
-      {/* Address input */}
-      <div style={{ marginBottom: 'var(--sp-6)' }}>
-        <label htmlFor="wallet-address" style={{ display: 'block', fontSize: 10, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 'var(--sp-2)' }}>
-          Wallet address (optional — for personalised advice)
-        </label>
-        <input
-          id="wallet-address"
-          type="text"
-          value={address}
-          onChange={e => setAddress(e.target.value)}
-          placeholder="0x..."
-          style={{
-            width: '100%',
-            background: 'var(--bg-1)',
-            border: '1px solid var(--border)',
-            color: 'var(--text)',
-            fontFamily: 'var(--font-mono)',
-            fontSize: 13,
-            padding: 'var(--sp-3) var(--sp-4)',
-            outline: 'none',
-          }}
-          onFocus={e => (e.target.style.borderColor = 'var(--accent)')}
-          onBlur={e  => (e.target.style.borderColor = 'var(--border)')}
-        />
+      {/* Wallet status */}
+      <div style={{ marginBottom: 'var(--sp-6)', fontSize: 11, color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
+        {walletAddress ? (
+          <span>Advising for <span style={{ color: 'var(--accent)' }}>{walletAddress.slice(0, 6)}...{walletAddress.slice(-4)}</span></span>
+        ) : (
+          <span>Connect your wallet for personalised advice</span>
+        )}
       </div>
 
       {/* Message thread */}

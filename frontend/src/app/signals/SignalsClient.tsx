@@ -8,13 +8,67 @@ const BASE_WS = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3005')
   .replace(/^https?/, 'ws');
 const API_KEY = process.env.NEXT_PUBLIC_API_KEY ?? 'dev-key-change-me';
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3005';
+
+function SignalAction({ signalId, label, endpoint }: { signalId: string; label: string; endpoint: string }) {
+  const [state, setState] = useState<'idle' | 'running' | 'done' | 'error'>('idle');
+
+  async function trigger(e: React.MouseEvent) {
+    e.stopPropagation();
+    if (state === 'running') return;
+    setState('running');
+    try {
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        method: 'POST',
+        headers: { 'X-API-Key': API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ signal_id: signalId }),
+      });
+      if (!res.ok) throw new Error(`${res.status}`);
+      setState('done');
+      setTimeout(() => setState('idle'), 3000);
+    } catch {
+      setState('error');
+      setTimeout(() => setState('idle'), 3000);
+    }
+  }
+
+  const text = state === 'running' ? 'Running...' : state === 'done' ? 'Triggered' : state === 'error' ? 'Failed' : label;
+
+  return (
+    <button
+      onClick={trigger}
+      disabled={state === 'running'}
+      style={{
+        fontSize: 11, fontFamily: 'var(--font-mono)',
+        padding: '4px 12px',
+        background: state === 'done' ? 'var(--accent-dim)' : state === 'error' ? 'var(--err-dim)' : 'var(--accent-dim)',
+        color: state === 'done' ? 'var(--accent)' : state === 'error' ? 'var(--err)' : 'var(--accent)',
+        border: '1px solid var(--border)',
+        cursor: state === 'running' ? 'not-allowed' : 'pointer',
+        transition: 'background 200ms ease-out',
+      }}
+    >
+      {text}
+    </button>
+  );
+}
+
 const STATUS_FILTERS = ['all', 'active', 'acted', 'expired'] as const;
 
-function getMarketUrl(platform: string, marketId: string): string | null {
-  const raw = marketId.replace(/^(poly|kalshi|sx|azuro|limitless)-/, '');
+function getMarketUrl(platform: string, marketId: string, title: string | null): string | null {
   switch (platform) {
-    case 'polymarket': return `https://polymarket.com/market/${raw}`;
-    case 'kalshi':     return `https://kalshi.com/markets/${raw.split('-')[0]}`;
+    case 'polymarket': {
+      // Polymarket uses slug URLs — generate from title if available
+      if (title) {
+        const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        return `https://polymarket.com/event/${slug}`;
+      }
+      return 'https://polymarket.com';
+    }
+    case 'kalshi': {
+      const raw = marketId.replace(/^kalshi-/, '');
+      return `https://kalshi.com/markets/${raw.split('-')[0]}`;
+    }
     case 'sxbet':      return 'https://sx.bet';
     case 'azuro':      return 'https://azuro.org';
     case 'limitless':  return 'https://limitless.exchange';
@@ -92,7 +146,7 @@ export default function SignalsClient({ initialSignals, error }: { initialSignal
   if (error) {
     return (
       <div className="error-banner" role="alert">
-        Failed to load signals — run schema.sql in Supabase to create the tables.
+        Failed to load signals. Run schema.sql in Supabase to create the tables.
       </div>
     );
   }
@@ -179,7 +233,7 @@ export default function SignalsClient({ initialSignals, error }: { initialSignal
             const isBuy = s.direction === 'BUY' || s.direction === 'YES' || s.direction === 'BULL' || s.direction === 'OVER';
             const isNew      = newIds.has(s.id);
             const isExpanded = expandedId === s.id;
-            const url        = getMarketUrl(s.platform, s.market_id);
+            const url        = getMarketUrl(s.platform, s.market_id, s.market_title ?? null);
 
             return (
               <div key={s.id}>
@@ -217,7 +271,7 @@ export default function SignalsClient({ initialSignals, error }: { initialSignal
 
                   <span className="sig-col-edge" style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
                     {cur != null && tgt != null && edge != null
-                      ? <>{cur}¢ → {tgt}¢ <span style={{ color: edge > 0 ? 'var(--accent)' : 'var(--err)', fontSize: 10 }}>({edge > 0 ? '+' : ''}{edge} pts)</span></>
+                      ? <>{cur}¢ – {tgt}¢ <span style={{ color: edge > 0 ? 'var(--accent)' : 'var(--err)', fontSize: 10 }}>({edge > 0 ? '+' : ''}{edge} pts)</span></>
                       : <span style={{ color: 'var(--text-3)' }}>—</span>}
                   </span>
 
@@ -293,6 +347,25 @@ export default function SignalsClient({ initialSignals, error }: { initialSignal
                         )}
                       </div>
                     )}
+                    <div style={{ display: 'flex', gap: 'var(--sp-3)', paddingTop: 'var(--sp-2)', borderTop: '1px solid var(--border-faint)', marginTop: 'var(--sp-2)' }}>
+                      <SignalAction signalId={s.id} label="Execute Trade" endpoint="/agents/trader-monitor/trigger" />
+                      {url && (
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={e => e.stopPropagation()}
+                          style={{
+                            fontSize: 11, fontFamily: 'var(--font-mono)',
+                            padding: '4px 12px', background: 'var(--bg-2)',
+                            border: '1px solid var(--border)', color: 'var(--text-2)',
+                            textDecoration: 'none', cursor: 'pointer',
+                          }}
+                        >
+                          View on {s.platform}
+                        </a>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

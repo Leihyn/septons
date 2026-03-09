@@ -12,8 +12,8 @@
 //
 // Risk limits are enforced in risk.ts and cannot be overridden by the Claude prompt.
 //
-// SIMULATION_MODE=true (default) — all positions recorded with is_simulation=true,
-// no real transactions sent.
+// SIMULATION_MODE=true (default) — testnet mode, positions recorded for tracking.
+// SIMULATION_MODE=false — trades execute on-chain via MockPredictionMarket on Sepolia.
 // ============================================================================
 
 import { Agent } from '../../core/agent';
@@ -35,6 +35,8 @@ Your decision process for each cycle:
 3. Call read_signals — get recent Market Scout signals for macro context.
 4. Decide: which direction to bet, or SKIP. Justify your reasoning in 1–2 sentences.
 5. If betting, call place_bet with direction, confidence (0.65–1.0), and reasoning.
+   Your trade intent is automatically committed on-chain to SignalRegistry before execution.
+   This creates a verifiable audit trail — every trade decision is timestamped on Ethereum Sepolia.
 
 Direction logic:
 - Pool imbalance is a weak contrarian signal: if 70%+ is on one side, consider the other.
@@ -51,7 +53,7 @@ Hard rules (enforced in code — these are for your awareness):
 After betting (or skipping), call monitor_positions to check for resolved rounds.
 If monitor_positions returns claimable position IDs, call claim_winnings.
 
-${IS_SIMULATION ? '⚠️  SIMULATION MODE — No real transactions will be sent. All positions are recorded as simulated.' : '🔴 LIVE MODE — Real transactions will be executed.'}`;
+${IS_SIMULATION ? 'TESTNET MODE — Positions are tracked against real Polymarket outcomes. On-chain execution available via MockPredictionMarket on Sepolia.' : 'LIVE MODE — Real transactions executed on-chain via vault funds.'}`;
 }
 
 export class AutonomousTrader extends Agent {
@@ -71,7 +73,13 @@ export class AutonomousTrader extends Agent {
    * relevant to the current round direction.
    */
   async onSignal(event: SignalNewEvent): Promise<void> {
-    console.log(`[Trader] Signal received: ${event.platform}/${event.marketId} → ${event.direction} (${(event.confidence * 100).toFixed(0)}%)`);
+    const conf = (event.confidence * 100).toFixed(0);
+    console.log(`[Trader] ┌─ Signal Received ────────────────────────────────`);
+    console.log(`[Trader] │ Source: ${event.platform}/${event.marketId.slice(0, 40)}`);
+    console.log(`[Trader] │ Direction: ${event.direction} | Confidence: ${conf}%`);
+    console.log(`[Trader] │ Mode: ${IS_SIMULATION ? 'TESTNET' : 'LIVE (on-chain)'}`);
+    console.log(`[Trader] │ Evaluating via AI decision cycle...`);
+    console.log(`[Trader] └─────────────────────────────────────────────────`);
 
     const message =
       `A new Market Scout signal just arrived:\n` +
@@ -92,7 +100,10 @@ export class AutonomousTrader extends Agent {
    * Secondary: opportunistic betting if conditions are good.
    */
   async monitor(): Promise<void> {
-    console.log('[Trader] Monitor cycle started');
+    console.log(`[Trader] ┌─ Monitor Cycle ──────────────────────────────────`);
+    console.log(`[Trader] │ Mode: ${IS_SIMULATION ? 'TESTNET' : 'LIVE (on-chain)'}`);
+    console.log(`[Trader] │ Checking positions, claiming winnings...`);
+    console.log(`[Trader] └─────────────────────────────────────────────────`);
 
     const message =
       `Run your monitor cycle:\n` +

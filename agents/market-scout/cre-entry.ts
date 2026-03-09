@@ -69,7 +69,7 @@ async function run() {
   ].join('');
 
   const msg = await client.messages.create({
-    model:      process.env.CLAUDE_MODEL ?? 'claude-haiku-4-5-20251001',
+    model:      process.env.LLM_MODEL ?? process.env.CLAUDE_MODEL ?? 'claude-haiku-4-5-20251001',
     max_tokens: 512,
     messages:   [{ role: 'user', content: prompt }],
   });

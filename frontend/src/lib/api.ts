@@ -23,7 +23,7 @@ export interface Signal {
   target_price: number | null;   // our estimate (0–1)
   confidence: number;
   reasoning: string | null;
-  status: 'active' | 'expired' | 'acted';
+  status: 'active' | 'expired' | 'acted' | 'resolved';
   expires_at: string | null;
   created_at: string;
   headlines: Headline[] | null;
@@ -43,6 +43,7 @@ export interface Position {
   odds_at_entry: number | null;
   potential_payout: number | null;
   tx_hash: string | null;
+  onchain_tx_hash: string | null;
   status: 'open' | 'won' | 'lost' | 'claimed' | 'cancelled';
   pnl: number | null;
   is_simulation: boolean;
@@ -101,7 +102,7 @@ export async function fetchSignals(params?: {
   if (params?.status)   url.searchParams.set('status', params.status);
   if (params?.platform) url.searchParams.set('platform', params.platform);
   if (params?.limit)    url.searchParams.set('limit', String(params.limit));
-  const res = await fetch(url.toString(), { cache: 'no-store' });
+  const res = await fetch(url.toString(), { headers: authHeaders(), cache: 'no-store' });
   if (!res.ok) throw new Error('Failed to fetch signals');
   return res.json();
 }
@@ -143,6 +144,19 @@ export async function askAdvisor(address: string, message: string): Promise<{ re
   });
   if (!res.ok) throw new Error('Advisor request failed');
   return res.json();
+}
+
+export interface TrendingTopic {
+  term: string;
+  count: number;
+  signalCount: number;
+}
+
+export async function fetchTrending(): Promise<{ trending: TrendingTopic[]; headlines: Headline[] }> {
+  const res = await fetch(`${BASE}/trending`, { cache: 'no-store' });
+  if (!res.ok) return { trending: [], headlines: [] };
+  const data = await res.json();
+  return { trending: data.trending ?? [], headlines: data.headlines ?? [] };
 }
 
 export function relativeTime(iso: string): string {

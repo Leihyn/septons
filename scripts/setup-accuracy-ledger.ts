@@ -50,7 +50,7 @@ const MOCK_ROUTER_ABI = parseAbi([
 ]);
 
 const LEDGER_ABI = parseAbi([
-  'constructor(address functionsRouter, address _signalAutomation, string _resolveSource)',
+  'constructor(address functionsRouter, address _signalAutomation, address _signalRegistry, string _resolveSource)',
   'function requestResolution(bytes32 signalId, string platform, string marketId, string direction, uint64 subscriptionId, bytes32 donId, uint32 gasLimit) external',
   'function hitRate() external view returns (uint256)',
   'function totalSignals() external view returns (uint256)',
@@ -126,10 +126,13 @@ async function main() {
     ? fs.readFileSync('chainlink/functions/resolve-signal.js', 'utf8')
     : '// mock';
 
+  // Need a SignalRegistry address — use env var or deploy a dummy
+  const registryAddr = process.env.SIGNAL_REGISTRY_ADDRESS as `0x${string}` || account.address;
+
   const ledger = await deployContract(
     loadBytecode('AccuracyLedger'),
     LEDGER_ABI,
-    [mockRouter, account.address, resolveSource],
+    [mockRouter, account.address, registryAddr, resolveSource],
     'AccuracyLedger',
   );
 

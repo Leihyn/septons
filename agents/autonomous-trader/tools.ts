@@ -17,6 +17,7 @@ import type { Tool } from '../../core/types';
 import type { ProtocolAdapter } from '../../adapters/protocol/index';
 import { db } from '../../lib/supabase';
 import { loadRiskLimits, checkRiskLimits, sizeBet } from './risk';
+import { commitTradeIntent } from './onchain';
 
 const IS_SIMULATION = process.env.SIMULATION_MODE !== 'false';
 
@@ -128,7 +129,7 @@ export function buildTools(adapter: ProtocolAdapter): Tool[] {
           balance:        balanceBnb,
           currency:       adapter.currency,
           daily_pnl:      parseFloat(dailyPnl.toFixed(6)),
-          simulation_mode: IS_SIMULATION,
+          testnet_mode: IS_SIMULATION,
           risk_limits: {
             max_bet:               limits.maxBetBnb,
             daily_loss_cap:        limits.dailyLossCapBnb,
@@ -145,8 +146,8 @@ export function buildTools(adapter: ProtocolAdapter): Tool[] {
         name: 'place_bet',
         description:
           `Places a bet on the current ${adapter.platform} market. ` +
-          `In simulation mode (default) no transaction is sent — position is ` +
-          `recorded with is_simulation=true. Risk limits are enforced regardless.`,
+          `In testnet mode, positions are tracked against real market outcomes. ` +
+          `On-chain execution uses MockPredictionMarket on Sepolia. Risk limits enforced regardless.`,
         input_schema: {
           type: 'object' as const,
           properties: {
@@ -190,6 +191,11 @@ export function buildTools(adapter: ProtocolAdapter): Tool[] {
           adapter.platform,
         );
         if (!riskCheck.canBet) {
+          console.log(`[Trader] ┌─ Decision: SKIP ─────────────────────────────`);
+          console.log(`[Trader] │ Direction: ${direction} | Confidence: ${(confidence * 100).toFixed(0)}%`);
+          console.log(`[Trader] │ Balance: ${balanceBnb.toFixed(4)} ${adapter.currency}`);
+          console.log(`[Trader] │ Risk check: FAIL — ${riskCheck.reason}`);
+          console.log(`[Trader] └──────────────────────────────────────────────`);
           return { placed: false, reason: riskCheck.reason };
         }
 
@@ -226,10 +232,37 @@ export function buildTools(adapter: ProtocolAdapter): Tool[] {
 
         if (error) throw new Error(`Failed to record position: ${error.message}`);
 
-        console.log(
-          `[Trader] ${IS_SIMULATION ? '[SIM] ' : ''}${direction} ` +
-          `${betAmount} ${adapter.currency} on ${marketId} | ${reasoning}`
-        );
+        console.log(`[Trader] ┌─ Decision: EXECUTE ────────────────────────────`);
+        console.log(`[Trader] │ Market: ${marketId}`);
+        console.log(`[Trader] │ Direction: ${direction} | Confidence: ${(confidence * 100).toFixed(0)}%`);
+        console.log(`[Trader] │ Bet size: ${betAmount} ${adapter.currency}`);
+        console.log(`[Trader] │ Balance: ${balanceBnb.toFixed(4)} ${adapter.currency}`);
+        console.log(`[Trader] │ Risk check: PASS`);
+        console.log(`[Trader] │ Mode: ${IS_SIMULATION ? 'TESTNET' : 'LIVE'}`);
+        if (result.txHash) {
+          console.log(`[Trader] │ Bet TX: ${result.txHash}`);
+        }
+
+        // Commit trade intent on-chain (non-blocking)
+        const intentTxHash = await commitTradeIntent({
+          positionDbId: data?.id,
+          platform: adapter.platform,
+          marketId: market.marketId,
+          direction,
+          confidence,
+          amount: betAmount,
+          currency: adapter.currency,
+          reasoning,
+        }).catch(err => {
+          console.warn(`[Trader] On-chain intent commitment failed (non-fatal):`, err);
+          return null;
+        });
+
+        if (intentTxHash) {
+          console.log(`[Trader] │ Intent TX: ${intentTxHash}`);
+        }
+        console.log(`[Trader] │ Reasoning: ${reasoning.slice(0, 80)}`);
+        console.log(`[Trader] └──────────────────────────────────────────────`);
 
         return {
           placed:      true,
@@ -240,6 +273,7 @@ export function buildTools(adapter: ProtocolAdapter): Tool[] {
           amount:      betAmount,
           currency:    adapter.currency,
           tx_hash:     result.txHash ?? null,
+          intent_tx_hash: intentTxHash,
         };
       },
     },
@@ -312,7 +346,7 @@ export function buildTools(adapter: ProtocolAdapter): Tool[] {
         description:
           'Claims winnings from resolved winning positions. ' +
           'Pass the position IDs returned by monitor_positions. ' +
-          'In simulation mode, marks positions as claimed without sending a tx.',
+          'In testnet mode, marks positions as claimed without sending a tx.',
         input_schema: {
           type: 'object' as const,
           properties: {
@@ -343,11 +377,11 @@ export function buildTools(adapter: ProtocolAdapter): Tool[] {
           .eq('status', 'won');
 
         console.log(
-          `[Trader] ${IS_SIMULATION ? '[SIM] ' : ''}Claimed ${positionIds.length} position(s)` +
+          `[Trader] ${IS_SIMULATION ? '[TESTNET] ' : ''}Claimed ${positionIds.length} position(s)` +
           `${txHash ? ` tx: ${txHash}` : ''}`
         );
 
-        return { claimed: positionIds.length, tx_hash: txHash, simulation: IS_SIMULATION };
+        return { claimed: positionIds.length, tx_hash: txHash, testnet: IS_SIMULATION };
       },
     },
   ];

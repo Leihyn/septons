@@ -3,6 +3,7 @@ import { orchestrator }    from './core/orchestrator';
 import { loadTenants }     from './config/tenants';
 import { broadcast, startApiServer } from './api/server';
 import { setAdvisor }      from './api/routes/ask';
+import { registerAgent }   from './api/routes/agents';
 import { deliverWebhooks } from './config/tenants';
 import { db }              from './lib/supabase';
 
@@ -17,8 +18,8 @@ import { createProtocolAdapter } from './adapters/protocol/registry';
 
 async function main(): Promise<void> {
   console.log('[Septons] Agent service starting...');
-  console.log(`[Septons] Simulation mode: ${process.env.SIMULATION_MODE !== 'false' ? 'ON' : 'OFF'}`);
-  console.log(`[Septons] Model: ${process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-6'}`);
+  console.log(`[Septons] Trading mode: ${process.env.SIMULATION_MODE !== 'false' ? 'TESTNET' : 'LIVE'}`);
+  console.log(`[Septons] Model: ${process.env.LLM_MODEL ?? process.env.CLAUDE_MODEL ?? 'llama-3.3-70b-versatile'}`);
 
   // ── Graceful shutdown ──────────────────────────────────────────────────
   const shutdown = (signal: string) => {
@@ -42,7 +43,7 @@ async function main(): Promise<void> {
   //   TRADER_ADAPTER=azuro        → AzuroAdapter
   //   TRADER_ADAPTER=truthbounty  → TruthBountyAdapter
   //   TRADER_ADAPTER=pancakeswap  → PancakeSwapAdapter (default)
-  const adapterName     = (process.env.TRADER_ADAPTER ?? 'pancakeswap') as Parameters<typeof createProtocolAdapter>[0];
+  const adapterName     = (process.env.TRADER_ADAPTER ?? 'polymarket') as Parameters<typeof createProtocolAdapter>[0];
   const protocolAdapter = createProtocolAdapter(adapterName);
 
   console.log(`[Septons] Protocol adapter: ${protocolAdapter.platform} (${protocolAdapter.currency})`);
@@ -54,30 +55,93 @@ async function main(): Promise<void> {
   orchestrator.schedule('market-scout', '*/5 * * * *', () => scout.tick());
 
   // Autonomous Trader — adapter-injected; swap by changing TRADER_ADAPTER
+  // Event-driven: reacts immediately when Market Scout emits a signal
   const trader = new AutonomousTrader(protocolAdapter);
-  orchestrator.on('signal:new', signal => void trader.onSignal(signal));
+  orchestrator.on('signal:new', signal => {
+    console.log(`[Event Bus] signal:new → autonomous-trader.onSignal()`);
+    void trader.onSignal(signal);
+  });
   orchestrator.schedule('trader-monitor', '*/5 * * * *', () => trader.monitor());
-
-  // Portfolio Manager — no injection needed; reasons directly from DB data + signals
-  const portfolio = new PortfolioManager();
-  orchestrator.on('signal:new', signal => void portfolio.onSignal(signal));
-  orchestrator.schedule('portfolio-rebalance', '0 0 * * *', () => portfolio.rebalanceAll());
 
   // Intelligence Advisor — stateless, shared across API requests
   const advisor = new IntelligenceAdvisor();
   setAdvisor(advisor);
 
+  // Portfolio Manager — coordinates with Advisor and Trader
+  const portfolio = new PortfolioManager();
+
+  // Agent-to-agent wiring: PM can query the Advisor and trigger the Trader.
+  // Each call has a 30s timeout and error isolation so one agent failing
+  // doesn't crash the PM's run() loop.
+  const AGENT_CALL_TIMEOUT = 30_000;
+
+  portfolio.setAdvisorQuery(async (question: string) => {
+    try {
+      const result = await Promise.race([
+        advisor.ask('portfolio-manager', question),
+        new Promise<string>((_, reject) =>
+          setTimeout(() => reject(new Error('Advisor query timed out')), AGENT_CALL_TIMEOUT)
+        ),
+      ]);
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[PM→Advisor] Query failed: ${msg}`);
+      return `Advisor unavailable: ${msg}. Proceed with available signal data.`;
+    }
+  });
+
+  portfolio.setTraderTrigger(async (signalId: string) => {
+    try {
+      const { data: signal } = await db
+        .from('agent_signals')
+        .select('id, platform, market_id, direction, confidence')
+        .eq('id', signalId)
+        .single();
+      if (!signal) {
+        console.warn(`[PM→Trader] Signal ${signalId} not found in DB — skipping trigger`);
+        return;
+      }
+      await Promise.race([
+        trader.onSignal({
+          signalId: signal.id,
+          platform: signal.platform,
+          marketId: signal.market_id,
+          direction: signal.direction,
+          confidence: signal.confidence,
+        }),
+        new Promise<void>((_, reject) =>
+          setTimeout(() => reject(new Error('Trader trigger timed out')), AGENT_CALL_TIMEOUT)
+        ),
+      ]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[PM→Trader] Trigger failed for signal ${signalId}: ${msg}`);
+    }
+  });
+
+  orchestrator.on('signal:new', signal => {
+    console.log(`[Event Bus] signal:new → portfolio-manager.onSignal()`);
+    void portfolio.onSignal(signal);
+  });
+  orchestrator.schedule('portfolio-rebalance', '0 0 * * *', () => portfolio.rebalanceAll());
+
+  // ── Register agent trigger functions (for POST /agents/:name/trigger) ───
+  registerAgent('market-scout',        () => scout.tick());
+  registerAgent('trader-monitor',     () => trader.monitor());
+  registerAgent('portfolio-rebalance', () => portfolio.rebalanceAll());
+
   // ── Signal expiry cron — every 30 minutes ────────────────────────────
   // Marks active signals as 'expired' when their expires_at has passed.
   orchestrator.schedule('signal-expiry', '*/30 * * * *', async () => {
-    const { error, count } = await db
+    const { error, data } = await db
       .from('agent_signals')
       .update({ status: 'expired' })
       .eq('status', 'active')
       .lt('expires_at', new Date().toISOString())
-      .select();
+      .select('id');
     if (error) console.warn('[Signals] Expiry cron failed:', error.message);
-    else if (count) console.log(`[Signals] Expired ${count} stale signal(s)`);
+    else if (data?.length) console.log(`[Signals] Expired ${data.length} stale signal(s)`);
   });
 
   // ── Signal distribution ───────────────────────────────────────────────

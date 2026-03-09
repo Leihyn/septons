@@ -1,65 +1,37 @@
 # Septons
 
-**Protocol-agnostic AI agents for prediction markets.**
+**AI agents that trade prediction markets with a track record verified by Chainlink.**
 
-Any prediction market protocol — TruthBounty, PancakeSwap, Azuro, and more — can plug in and get four production-grade agents: Market Scout, Autonomous Trader, Portfolio Manager, Intelligence Advisor. Plus a real-time HTTP + WebSocket API for signal distribution.
+Every AI trading bot claims high accuracy. Nobody verifies it. Septons commits every prediction on-chain before the outcome is known, then an independent Chainlink oracle scores them after. The result is a verifiable track record that nobody can fake — not even us.
+
+Users who trust the track record deposit ETH into the vault. The AI trades prediction markets on their behalf. Shares grow when it wins, shrink when it loses — all transparent, all on-chain.
 
 ---
 
 ## The Problem
 
-A protocol builds a prediction market. They have liquidity, markets, and users — but no intelligence layer. Users have no way to discover high-confidence opportunities, no autonomous execution, and no portfolio-level oversight.
+A user finds an AI trading bot. The landing page says "80% accuracy." But who verified that number? The same team that profits from it. There's no audit trail, no timestamp proving predictions were made before outcomes, and no independent scoring.
 
-Septons plugs in as the AI brain.
-
----
-
-## Agents
-
-**Market Scout** — Scans prediction markets every 15 minutes. Scores markets deterministically, then calls Claude to identify high-confidence opportunities. Emits `signal:new` to all downstream agents and connected API clients.
-
-**Autonomous Trader** — Reacts to signals and runs on a 5-minute cron. Places BULL/BEAR bets through a protocol adapter (PancakeSwap by default). All risk limits are enforced in code — not in the prompt.
-
-**Portfolio Manager** — Analyzes the leaderboard daily via a reputation provider (SeptonScore by default). Generates copy-trading portfolio allocations for users who have delegated their funds.
-
-**Intelligence Advisor** — Stateless, per-request. Answers natural language questions about a user's performance, score, and market opportunities. Exposed via `POST /ask`.
+Septons separates the prediction from the scoring. The AI commits. The oracle grades. The track record is public, permanent, and tamper-proof.
 
 ---
 
 ## How It Works
 
 ```
-Market Scout  ──signal:new──▶  Autonomous Trader
-                           ──▶  Portfolio Manager
-                           ──▶  WebSocket clients (broadcast)
-                           ──▶  Tenant webhook URLs
-                           ──▶  CRE Signal Recorder (onchain via DON)
-```
-
-Adapters abstract protocol differences. Agents never import chain-specific code directly.
-
----
-
-## Chainlink Integration
-
-**CRE Signal Recorder** — A Chainlink Runtime Environment workflow runs on a 10-minute cron. It fetches the top active signal from the Septons API, reaches DON consensus on confidence/platform/direction, and writes a cryptographically-signed report to `SignalRegistry.sol` on Ethereum Sepolia.
-
-```
-Cron (*/10) → HTTP fetch /signals → DON consensus → writeReport → SignalRegistry.sol
-```
-
-- Workflow: [`septons-cre/signal-recorder/main.ts`](./septons-cre/signal-recorder/main.ts)
-- Receiver contract: [`septons-cre/contracts/src/SignalRegistry.sol`](./septons-cre/contracts/src/SignalRegistry.sol)
-- SignalRegistry on Sepolia: `0xc6C76f434A1C5fBFF76D6C7aea18f884b4bb49c6`
-
-**Chainlink Functions (AccuracyLedger)** — Resolves signal outcomes via a DON script that checks Kalshi/Polymarket APIs. Stores win/loss records in `AccuracyLedger.sol` and exposes a `hitRate()` function in basis points, displayed live in the frontend.
-
-**Chainlink CCIP** — `SignalConsumer.sol` deployed on Ethereum Sepolia and Base Sepolia receives cross-chain signal broadcasts.
-
-```
-AutonomousTrader(PancakeSwapAdapter)
-PortfolioManager(SeptonsReputationProvider)
-IntelligenceAdvisor(SeptonsReputationProvider)
+Market Scout scans prediction markets (Polymarket, Kalshi, and more)
+       ↓
+AI identifies opportunity, commits prediction to SignalRegistry
+       ↓
+Chainlink CRE broadcasts commitment on-chain with provable timestamp
+       ↓
+Market resolves
+       ↓
+Chainlink Functions queries actual outcome from market API
+       ↓
+AccuracyLedger records result — only the oracle can write here
+       ↓
+Track record updates. hitRate() is public. Read it yourself.
 ```
 
 ---
@@ -67,177 +39,194 @@ IntelligenceAdvisor(SeptonsReputationProvider)
 ## Quick Start
 
 ```bash
+# Backend (AI agents + API)
 npm install
-cp .env.example .env
-# Fill in ANTHROPIC_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
-npm run dev
-```
+cp .env.example .env   # fill in API keys
+npm run dev             # starts on port 3005
 
-Verify it's running:
+# Frontend (Next.js dashboard)
+cd frontend && npm install && npm run dev   # starts on port 3000
 
-```bash
-curl http://localhost:3000/health
-curl http://localhost:3000/signals
-curl -X POST http://localhost:3000/ask \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: dev-key-change-me" \
-  -d '{"address":"0x...","message":"how am I doing?"}'
+# CRE workflow (signal recorder)
+cd septons-cre/signal-recorder && bun install
+cd .. && cre workflow simulate signal-recorder --target staging-settings
 ```
 
 ---
 
-## API
+## Chainlink Integration
 
-| Method | Route | Auth | Description |
-|--------|-------|------|-------------|
-| GET | `/health` | None | Service status + agent cron states |
-| GET | `/signals` | None (optional) | Active signals (free: last 10, auth: filters + all) |
-| GET | `/signals/:id` | None | Single signal |
-| POST | `/ask` | Starter+ | Intelligence Advisor query |
-| GET | `/agents/status` | Any key | Cron job statuses |
-| GET | `/agents/logs` | Any key | Recent agent audit logs |
-| WS | `/ws?apiKey=...` | Pro | Real-time signal push |
+Septons uses four Chainlink services:
 
-Rate limits: free = 60 req/hr · starter = 600 req/hr · pro = unlimited.
+### CRE (Compute Runtime Environment)
 
----
+Commits predictions on-chain before markets close. The CRE workflow reads market signals, reaches DON consensus, and broadcasts a transaction to SignalRegistry.
 
-## Project Structure
+- **Workflow:** [`septons-cre/signal-recorder/main.ts`](./septons-cre/signal-recorder/main.ts)
+- **Contract:** [`septons-cre/contracts/src/SignalRegistry.sol`](./septons-cre/contracts/src/SignalRegistry.sol)
+- **Config:** [`septons-cre/signal-recorder/workflow.yaml`](./septons-cre/signal-recorder/workflow.yaml)
 
-```
-septons/
-├── agents/
-│   ├── market-scout/        # Signal generation (protocol-agnostic)
-│   ├── autonomous-trader/   # Trade execution via ProtocolAdapter
-│   ├── portfolio-manager/   # Portfolio analysis via ReputationProvider
-│   └── intelligence-advisor/ # On-demand Q&A via ReputationProvider
-├── adapters/
-│   ├── protocol/
-│   │   ├── index.ts         # ProtocolAdapter interface
-│   │   ├── pancakeswap.ts   # PancakeSwap BNB/USD Prediction V2
-│   │   └── truthbounty.ts   # TruthBounty CopyTradingVault
-│   └── reputation/
-│       ├── index.ts         # ReputationProvider interface
-│       ├── septons.ts       # SeptonScore (Wilson score, 0–900)
-│       └── truthbounty.ts   # TruthScore (wins × sqrt(volume))
-├── api/
-│   ├── server.ts            # Hono HTTP + WebSocket server
-│   ├── middleware/          # Auth (API key) + rate limiting
-│   └── routes/              # health, signals, ask, agents
-├── config/
-│   ├── defaults.ts          # Default risk limits + platform defaults
-│   └── tenants.ts           # Multi-tenant store + webhook delivery
-├── core/
-│   ├── agent.ts             # Base Agent class + agentic loop
-│   ├── orchestrator.ts      # Cron scheduler + event bus
-│   └── types.ts             # Shared TypeScript types
-├── lib/
-│   ├── claude.ts            # Anthropic SDK wrapper
-│   ├── logger.ts            # Supabase audit logging
-│   └── supabase.ts          # DB client
-├── schema.sql               # Supabase schema (run once)
-└── index.ts                 # Entry point — wires everything
-```
+### Functions (AccuracyLedger)
+
+Scores predictions after markets resolve. JavaScript runs inside the DON, queries Polymarket's API for the actual outcome, and calls `AccuracyLedger.handleOracleFulfillment()`. Only the Functions Router can write scores.
+
+- **Contract:** [`contracts/AccuracyLedger.sol`](./contracts/AccuracyLedger.sol)
+- **Source:** [`chainlink/functions/resolve-signal.js`](./chainlink/functions/resolve-signal.js)
+- **Deploy script:** [`scripts/deploy-sepolia.ts`](./scripts/deploy-sepolia.ts)
+
+### Price Feeds
+
+SeptonsVault uses the ETH/USD Price Feed for NAV calculation in USD terms.
+
+- **Contract:** [`contracts/SeptonsVault.sol`](./contracts/SeptonsVault.sol)
+- **Feed:** Sepolia ETH/USD `0x694AA1769357215DE4FAC081bf1f309aDC325306`
+
+### Automation (planned)
+
+SignalAutomation.sol triggers resolution checks when market close times pass. Deployed, ready for the next phase.
 
 ---
 
-## Adding a Protocol
+## AI Agents
 
-Implement `ProtocolAdapter` from `adapters/protocol/index.ts`:
+**Market Scout** — Scans prediction markets every 5 minutes. Identifies high-confidence opportunities across Polymarket, Kalshi, and more. Commits signals on-chain via CRE when confidence exceeds threshold.
 
-```typescript
-export class MyProtocolAdapter implements ProtocolAdapter {
-  readonly platform = 'myprotocol'
-  readonly chainId = 1
-  readonly currency = 'ETH'
-  readonly agentAddress = '0x...'
+**Autonomous Trader** — Reacts to signals. Commits trade intent on-chain before execution, then places positions through the Polymarket adapter using vault funds. Every trade decision is recorded before it happens.
 
-  async getMarketData(): Promise<MarketState> { ... }
-  async getBalance(): Promise<number> { ... }
-  async placeBet(params: BetParams): Promise<BetResult> { ... }
-  async monitorPositions(ids: string[]): Promise<ResolvedPosition[]> { ... }
-  async claimWinnings(ids: string[]): Promise<string | null> { ... }
-}
+**Portfolio Manager** — Coordinates agents. Queries the Intelligence Advisor for context, triggers the Autonomous Trader when conditions align. Manages the signal-to-trade pipeline.
+
+**Intelligence Advisor** — Answers natural language questions about signals, positions, vault performance, and strategy via `/ask`. Wallet-aware for personalised context.
+
+---
+
+## Architecture
+
+```
+                    ┌─────────────────┐
+                    │  Polymarket API  │
+                    │  Kalshi API      │
+                    │  GDELT News      │
+                    └────────┬────────┘
+                             │
+                    ┌────────▼────────┐
+                    │  Market Scout    │ ← scans every 5 min
+                    │  (AI analysis)   │
+                    └────────┬────────┘
+                             │ signal:new
+              ┌──────────────┼──────────────┐
+              ▼              ▼              ▼
+    ┌─────────────┐ ┌──────────────┐ ┌───────────┐
+    │  Autonomous  │ │  CRE Signal  │ │  WebSocket │
+    │  Trader      │ │  Recorder    │ │  Broadcast │
+    │  (vault $)   │ │  (DON write) │ │  (clients) │
+    └──────┬──────┘ └──────┬───────┘ └───────────┘
+           │               │
+    ┌──────▼──────┐ ┌──────▼────────┐
+    │ SeptonsVault │ │ SignalRegistry │ ← on-chain commitment
+    │ (pooled ETH) │ │ (Sepolia)     │
+    └─────────────┘ └──────┬────────┘
+                           │ market resolves
+                  ┌────────▼────────┐
+                  │ AccuracyLedger  │ ← Chainlink Functions
+                  │ (FunctionsClient)│    scores outcomes
+                  └────────┬────────┘
+                           │
+                  ┌────────▼────────┐
+                  │ Frontend reads   │ ← hitRate() via eth_call
+                  │ accuracy on-chain│ ← vault balance via wagmi
+                  └─────────────────┘
 ```
 
-Then wire it in `index.ts`:
+---
 
-```typescript
-const trader = new AutonomousTrader(new MyProtocolAdapter())
-```
+## Frontend
 
-## Adding a Reputation System
+| Page | Route | What it shows |
+|------|-------|---------------|
+| Dashboard | `/` | Signal feed, matched headlines, agent status |
+| Signals | `/signals` | Signal table with filters and status badges |
+| Trader | `/trader` | Positions with direction, PnL, on-chain TX links |
+| Portfolio | `/portfolio` | Vault deposit/withdraw + verified track record |
+| Pipeline | `/agents` | Signal proof chain: scout → commit → trade → resolve |
+| Ask | `/ask` | Intelligence Advisor chat, wallet-aware |
 
-Implement `ReputationProvider` from `adapters/reputation/index.ts`:
+Wallet connection via RainbowKit + wagmi for vault deposits and personalised context.
 
-```typescript
-export class MyReputationProvider implements ReputationProvider {
-  readonly scoreName = 'MyScore'
-  readonly maxScore = 10000
-  readonly minScore = 100
+---
 
-  async getLeaderboard(limit: number): Promise<TraderStats[]> { ... }
-  async getUserStats(address: string): Promise<TraderStats | null> { ... }
-  async getUserRank(address: string): Promise<{ rank: number; total: number }> { ... }
-}
-```
+## Deployed Contracts
+
+### Ethereum Sepolia
+
+| Contract | Address |
+|----------|---------|
+| SignalRegistryV2 | [`0xbb6856f264cb2725ed39b0a95857cfba8ad0e3bd`](https://sepolia.etherscan.io/address/0xbb6856f264cb2725ed39b0a95857cfba8ad0e3bd) |
+| AccuracyLedger | [`0x742fCf08434695ee5FaEf2c45d4Fa5AF3A03eBc9`](https://sepolia.etherscan.io/address/0x742fCf08434695ee5FaEf2c45d4Fa5AF3A03eBc9) |
+| SeptonsVault | [`0xA7740db5350020da691C0Eed9BCA1171969c26CD`](https://sepolia.etherscan.io/address/0xA7740db5350020da691C0Eed9BCA1171969c26CD) |
+| MockPredictionMarket | [`0xe8c5fe8e95ac50bdc3c1ba83a988fadcb143f49c`](https://sepolia.etherscan.io/address/0xe8c5fe8e95ac50bdc3c1ba83a988fadcb143f49c) |
+| Chainlink Functions Router | [`0xb83E47C2bC239B3bf370bc41e1459A34b41238D0`](https://sepolia.etherscan.io/address/0xb83E47C2bC239B3bf370bc41e1459A34b41238D0) |
+
+### Tenderly Virtual TestNet
+
+Same contracts deployed and verified for full execution tracing. Every function call, state change, and gas cost visible in Tenderly Explorer.
+
+| Contract | Address |
+|----------|---------|
+| SignalRegistry | [`0xb72075b3ae789c32cfb5f375611912feafdb261a`](https://dashboard.tenderly.co/Faruukku/project/testnet/9774d5ff-af1c-417d-9e92-98ec1cef30f2/contracts/virtual/0xb72075b3ae789c32cfb5f375611912feafdb261a) |
+| AccuracyLedger | [`0x4e838087caa08b88e4004ac9623f2c73c54cc156`](https://dashboard.tenderly.co/Faruukku/project/testnet/9774d5ff-af1c-417d-9e92-98ec1cef30f2/contracts/virtual/0x4e838087caa08b88e4004ac9623f2c73c54cc156) |
+| MockFunctionsRouter | [`0x6909fc4d4cc07f389f686105904c75f5e7efd6e3`](https://dashboard.tenderly.co/Faruukku/project/testnet/9774d5ff-af1c-417d-9e92-98ec1cef30f2/contracts/virtual/0x6909fc4d4cc07f389f686105904c75f5e7efd6e3) |
+
+---
+
+## Live Predictions
+
+Real predictions committed on-chain against Polymarket markets:
+
+**Resolved (both correct):**
+- "Will US or Israel strike Iran on March 6?" — predicted YES, outcome YES
+- "Will Crude Oil hit $80 by end of March?" — predicted YES, outcome YES
+
+**Pending (committed, awaiting resolution):**
+- Fed 50bps rate cut in March
+- Bitcoin above $150k by end of March
+- Paradex token launch in March
+- Iranian regime fall by June
+- USD/Iranian rials below 800k by April
 
 ---
 
 ## Environment Variables
 
-See `.env.example` for the full list. Required to start:
+See `.env.example` for the full list. Required:
 
 ```
-ANTHROPIC_API_KEY=
+ANTHROPIC_API_KEY=         # or LLM_API_KEY for alternative providers
 SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
+BACKEND_PRIVATE_KEY=       # deployer wallet
 ```
 
-All other variables have safe defaults (simulation mode, dev API key, default ports).
-
----
-
-## Database
-
-Run `schema.sql` against your Septons Supabase instance once:
-
-```bash
-psql $SUPABASE_DB_URL -f schema.sql
+Frontend (in `frontend/.env.local`):
 ```
-
-TruthBounty uses its own separate Supabase project — configure `TRUTHBOUNTY_SUPABASE_URL` and `TRUTHBOUNTY_SUPABASE_KEY` only when using the TruthBounty adapter.
-
----
-
-## Deployment
-
-Single long-lived Node.js process. Deploy to Railway, Fly.io, or any Node.js host.
-
-```bash
-npm run start
+NEXT_PUBLIC_VAULT_ADDRESS=
+NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=
 ```
-
-Health checks: `GET :3001/health` (legacy) or `GET :3000/health` (API server).
 
 ---
 
 ## Troubleshooting
 
-**`npm run build` fails with module errors**
-Run `npm install` first. Make sure `hono`, `@hono/node-server`, and `ws` are installed.
+**"429 status code" in agent logs**
+LLM API rate limit hit. Agents fall back to rule-based analysis automatically.
 
-**`GET /health` returns 502**
-The API server starts on `API_PORT` (default 3000), not `HEALTH_PORT`. Check which port your health check is hitting.
-
-**`POST /ask` returns 401**
-Include `X-API-Key: dev-key-change-me` header (or your configured key). The default key is set via `DEFAULT_API_KEY` env var.
-
-**Trader not betting**
-Check simulation mode (`SIMULATION_MODE=true` by default). In simulation mode, positions are recorded with `is_simulation=true` but no real transactions are sent.
+**Vault shows "--" for all stats**
+Check that the wagmi config has a working Sepolia RPC in `frontend/src/lib/wallet.ts`.
 
 **No signals appearing**
-Market Scout runs every 15 minutes. Trigger it manually: add a startup call to `scout.tick()` in `index.ts` for testing.
+Market Scout runs every 5 minutes. Check agent logs or trigger manually via the orchestrator.
+
+**`POST /ask` returns 401**
+Include `X-API-Key` header with your configured key.
 
 ---
 

@@ -20,9 +20,9 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { Server } from 'http';
 
 import { healthHandler }               from './routes/health';
-import { listSignals, getSignal }      from './routes/signals';
+import { listSignals, getSignal, createSignal, getTrending } from './routes/signals';
 import { askHandler }                  from './routes/ask';
-import { agentStatus, agentLogs }      from './routes/agents';
+import { agentStatus, agentLogs, agentTrigger } from './routes/agents';
 import { listPositions, listAllocations } from './routes/data';
 import { requireAuth, requireStarter, optionalAuth } from './middleware/auth';
 import { rateLimit }              from './middleware/ratelimit';
@@ -31,8 +31,11 @@ import { getTenantByKey }         from '../config/tenants';
 const app = new Hono();
 
 // ── CORS ──────────────────────────────────────────────────────────────────────
+// CORS_ORIGIN env var controls allowed origins. Defaults to '*' for local dev.
+// Production: set to your frontend domain (e.g. 'https://septons.xyz').
+const CORS_ORIGIN = process.env.CORS_ORIGIN ?? '*';
 app.use('*', cors({
-  origin: '*',
+  origin: CORS_ORIGIN,
   allowHeaders: ['Content-Type', 'X-API-Key'],
 }));
 
@@ -46,6 +49,8 @@ app.get('/health', healthHandler);
 // Signals: public read-only
 app.get('/signals',     optionalAuth, listSignals);
 app.get('/signals/:id', optionalAuth, getSignal);
+app.post('/signals',    requireAuth,  createSignal);
+app.get('/trending',    optionalAuth, getTrending);
 
 // Intelligence Advisor: starter+
 app.post('/ask', requireStarter, askHandler);
@@ -55,8 +60,9 @@ app.get('/positions',   requireAuth, listPositions);
 app.get('/allocations', requireAuth, listAllocations);
 
 // Agent management: auth required
-app.get('/agents/status', requireAuth, agentStatus);
-app.get('/agents/logs',   requireAuth, agentLogs);
+app.get('/agents/status',          requireAuth, agentStatus);
+app.get('/agents/logs',            requireAuth, agentLogs);
+app.post('/agents/:name/trigger',  requireAuth, agentTrigger);
 
 // ── WebSocket clients ─────────────────────────────────────────────────────────
 const wsClients = new Set<WebSocket>();
@@ -82,18 +88,41 @@ export function startApiServer(port = 3000): void {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws, req) => {
-    // Pro tier required for WebSocket
-    const url    = new URL(req.url ?? '/', `http://${req.headers.host}`);
-    const apiKey = url.searchParams.get('apiKey') ?? req.headers['x-api-key'] as string;
-    const tenant = apiKey ? getTenantByKey(apiKey) : undefined;
+    // Auth via X-API-Key header (preferred) or first message (fallback).
+    // Query-param auth removed — API keys in URLs leak into logs and browser history.
+    const headerKey = req.headers['x-api-key'] as string | undefined;
+    const tenant = headerKey ? getTenantByKey(headerKey) : undefined;
 
-    if (!tenant || tenant.tier !== 'pro') {
-      ws.close(4003, 'Pro tier required for WebSocket');
-      return;
+    if (tenant && tenant.tier === 'pro') {
+      // Authenticated via header — ready immediately
+      wsClients.add(ws);
+      ws.send(JSON.stringify({ type: 'connected', tenant: tenant.name }));
+    } else {
+      // Wait for auth message: { type: 'auth', apiKey: '...' }
+      const authTimeout = setTimeout(() => {
+        ws.close(4003, 'Authentication timeout — send { type: "auth", apiKey: "..." }');
+      }, 10_000);
+
+      ws.once('message', (data) => {
+        clearTimeout(authTimeout);
+        try {
+          const msg = JSON.parse(data.toString());
+          if (msg.type !== 'auth' || !msg.apiKey) {
+            ws.close(4003, 'First message must be { type: "auth", apiKey: "..." }');
+            return;
+          }
+          const msgTenant = getTenantByKey(msg.apiKey);
+          if (!msgTenant || msgTenant.tier !== 'pro') {
+            ws.close(4003, 'Pro tier required for WebSocket');
+            return;
+          }
+          wsClients.add(ws);
+          ws.send(JSON.stringify({ type: 'connected', tenant: msgTenant.name }));
+        } catch {
+          ws.close(4003, 'Invalid auth message');
+        }
+      });
     }
-
-    wsClients.add(ws);
-    ws.send(JSON.stringify({ type: 'connected', tenant: tenant.name }));
 
     ws.on('close', () => wsClients.delete(ws));
     ws.on('error', () => wsClients.delete(ws));

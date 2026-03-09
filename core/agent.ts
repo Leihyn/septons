@@ -1,4 +1,4 @@
-import { runAgentLoop, type AgentLoopResult } from '../lib/claude';
+import { runAgentLoop, type AgentLoopResult } from '../lib/llm';
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 import { log } from '../lib/logger';
 import type { Tool, ToolDefinition } from './types';
@@ -15,22 +15,33 @@ function toOpenAITool(def: ToolDefinition): ChatCompletionTool {
   };
 }
 
+// Max context entries to carry between agent cycles.
+// Each entry is a short summary (not full tool results) to stay within token budgets.
+const MAX_CONTEXT_ENTRIES = 8;
+
 // ---------------------------------------------------------------------------
 // Base Agent
 //
 // Every concrete agent (MarketScout, AutonomousTrader, etc.) extends this.
 // Subclasses define:
 //   - name          unique identifier, written to agent_logs
-//   - systemPrompt  Claude's persona + task instructions
+//   - systemPrompt  persona + task instructions
 //   - tools         array of Tool (definition + executor)
 //
-// The protected `run()` method handles the full Claude agentic loop and
+// The protected `run()` method handles the full LLM agentic loop and
 // automatically logs timing, token usage, and errors to agent_logs.
+//
+// Rolling context: each run() appends a short summary of what happened
+// (message + truncated result) to `_context`. Subsequent runs include
+// this as conversation history, giving the agent memory across cycles.
 // ---------------------------------------------------------------------------
 export abstract class Agent {
   abstract readonly name: string;
   abstract readonly systemPrompt: string;
   abstract readonly tools: Tool[];
+
+  /** Rolling context buffer — carries summaries between run() calls. */
+  private _context: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 
   // ── Core runner ───────────────────────────────────────────────────────────
 
@@ -41,9 +52,15 @@ export abstract class Agent {
     const start = Date.now();
 
     try {
+      // Build messages: rolling context + current message
+      const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [
+        ...this._context,
+        { role: 'user', content: message },
+      ];
+
       const result = await runAgentLoop({
         system: this.systemPrompt,
-        messages: [{ role: 'user', content: message }],
+        messages,
         tools: this.tools.map(t => toOpenAITool(t.definition)),
         executeTool: (name, input) => {
           const tool = this.tools.find(t => t.definition.name === name);
@@ -53,11 +70,21 @@ export abstract class Agent {
         ...options,
       });
 
+      // Append to rolling context (truncated to avoid token bloat)
+      this._context.push(
+        { role: 'user', content: message.slice(0, 500) },
+        { role: 'assistant', content: result.result.slice(0, 500) },
+      );
+
+      // Evict oldest entries when over budget
+      while (this._context.length > MAX_CONTEXT_ENTRIES * 2) {
+        this._context.splice(0, 2);
+      }
+
       await log({
         agent_name: this.name,
         action: 'run',
         input: { message },
-        // Truncate output to avoid bloating the logs table for large responses
         output: { result: result.result.slice(0, 2000), iterations: result.iterations },
         tokens_used: result.tokensUsed,
         duration_ms: Date.now() - start,

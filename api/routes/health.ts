@@ -6,8 +6,8 @@ export async function healthHandler(c: Context): Promise<Response> {
     ok:       true,
     uptime:   Math.round(process.uptime()),
     agents:   orchestrator.getStatuses(),
-    adapter: process.env.TRADER_ADAPTER ?? 'pancakeswap',
-    mode:     process.env.SIMULATION_MODE !== 'false' ? 'simulation' : 'live',
+    adapter: process.env.TRADER_ADAPTER ?? 'polymarket',
+    mode:     process.env.SIMULATION_MODE !== 'false' ? 'testnet' : 'live',
     ts:       new Date().toISOString(),
   });
 }

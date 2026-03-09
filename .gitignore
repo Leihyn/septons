@@ -13,7 +13,11 @@ docs/
 # Dotenv file
 .env
 .env.local
+.env.sepolia*
 .claude
+
+# Demo recordings
+*.mp4
 
 # Deployment files (keep examples only)
 deployments/*.json
@@ -65,5 +69,26 @@ skills-lock.json
 lib/chainlink-brownie-contracts/
 lib/ccip/
 
-# CRE workflow (separate repo: github.com/Leihyn/septons-cre)
-septons-cre/
+# CRE workflow (inlined for hackathon — all code in one repo)
+septons-cre/.env
+septons-cre/signal-recorder/node_modules/
+septons-cre/signal-recorder/.cre_build_tmp.js
+septons-cre/contracts/cache/
+septons-cre/contracts/out/
+
+# Internal docs (not for submission)
+.env.testnet
+BUILD_PLAN.md
+ROADMAP.md
+VAULT_BUILD_PLAN.md
+DEMO_SCRIPT.md
+ai/
+proposals/
+frontend/proposals/
+
+# Video project (rendered separately)
+video/
+
+# Recording helpers
+scripts/make_video.py
+scripts/record-*.sh

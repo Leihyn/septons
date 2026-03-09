@@ -28,7 +28,7 @@ export async function listPositions(c: Context): Promise<Response> {
 export async function listAllocations(c: Context): Promise<Response> {
   const { data, error } = await db
     .from('agent_allocations')
-    .select('id, user_address, trader_address, platform, allocation_pct, max_bet_amount, quality_score, reasoning, is_active, created_at, updated_at')
+    .select('id, user_address, trader_address, platform, allocation_pct, max_bet_amount, reasoning, is_active, created_at, updated_at')
     .order('allocation_pct', { ascending: false });
 
   if (error) return c.json({ error: error.message }, 500);

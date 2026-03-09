@@ -1,12 +1,12 @@
 // ============================================================================
-// LLM Client — OpenAI-compatible (Groq, OpenRouter, Ollama, or OpenAI)
+// LLM Client — OpenAI-compatible (Groq, OpenRouter, Ollama, Claude, or any provider)
 //
-// Defaults to Groq. To switch provider, set:
+// Provider-agnostic. To switch provider, set:
 //   LLM_BASE_URL   — e.g. https://api.groq.com/openai/v1
 //   LLM_API_KEY    — provider API key
-//   CLAUDE_MODEL   — model name on that provider
+//   LLM_MODEL      — model name on that provider (falls back to LLM_MODEL for compat)
 //
-// Falls back to Anthropic if LLM_BASE_URL is not set and ANTHROPIC_API_KEY is.
+// Works with any OpenAI-compatible endpoint: Groq, OpenRouter, Ollama, Anthropic, etc.
 // ============================================================================
 
 import OpenAI from 'openai';
@@ -16,7 +16,7 @@ import type { ChatCompletionTool, ChatCompletionMessageParam } from 'openai/reso
 const BASE_URL = process.env.LLM_BASE_URL ?? 'https://api.groq.com/openai/v1';
 const API_KEY  = process.env.LLM_API_KEY  ?? process.env.GROQ_API_KEY ?? '';
 
-export const CLAUDE_MODEL = process.env.CLAUDE_MODEL ?? 'llama-3.3-70b-versatile';
+export const LLM_MODEL = process.env.LLM_MODEL ?? process.env.CLAUDE_MODEL ?? 'meta-llama/llama-3.3-70b-instruct';
 
 const client = new OpenAI({ baseURL: BASE_URL, apiKey: API_KEY });
 
@@ -76,7 +76,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
 
     const response = await withRetry(() =>
       client.chat.completions.create({
-        model: CLAUDE_MODEL,
+        model: LLM_MODEL,
         max_tokens: maxTokens,
         tools,
         tool_choice: 'auto',
@@ -91,7 +91,9 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     if (choice.finish_reason === 'stop' || !choice.message.tool_calls?.length) {
       // Some providers (Cerebras reasoning models) include a separate
       // `reasoning` field — extract only the user-facing `content`.
-      const text = choice.message.content ?? '';
+      // Some providers (Cerebras reasoning models) put output in `reasoning` not `content`
+      const msg = choice.message as Record<string, unknown>;
+      const text = (msg.content as string) ?? (msg.reasoning as string) ?? '';
       return { result: text, tokensUsed: totalTokens, iterations };
     }
 

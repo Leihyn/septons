@@ -23,18 +23,57 @@ type GdeltArticle = {
 };
 
 /**
- * Fetches the top N recent headlines from GDELT covering world news.
+ * Fetches headlines from Google News RSS. Free, no key, reliable.
+ * Returns empty array on failure — never throws.
+ */
+async function fetchGoogleNewsRss(query: string, limit: number): Promise<Headline[]> {
+  try {
+    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+
+    // Simple XML parse — extract <item> blocks
+    const items: Headline[] = [];
+    const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+    let match: RegExpExecArray | null;
+    while ((match = itemRegex.exec(xml)) !== null && items.length < limit) {
+      const block = match[1];
+      const title = block.match(/<title>(.*?)<\/title>/)?.[1]?.replace(/<!\[CDATA\[(.*?)\]\]>/, '$1').trim();
+      const link = block.match(/<link>(.*?)<\/link>/)?.[1]?.trim();
+      const source = block.match(/<source[^>]*>(.*?)<\/source>/)?.[1]?.trim();
+      const pubDate = block.match(/<pubDate>(.*?)<\/pubDate>/)?.[1]?.trim();
+      if (title) {
+        items.push({
+          title: title.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&quot;/g, '"'),
+          source: source ?? 'Google News',
+          publishedAt: pubDate ?? '',
+          url: link ?? '',
+        });
+      }
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fetches the top N recent headlines. Tries GDELT first, falls back to Google News RSS.
  * Returns an empty array on failure — never throws.
  */
 export async function fetchHeadlines(limit = 20): Promise<Headline[]> {
+  // Try GDELT first
   try {
-    // GDELT DOC 2.0 — top news in English, last 24 hours, sorted by tone
     const url =
       `https://api.gdeltproject.org/api/v2/doc/doc` +
       `?query=sourcelang:english` +
       `&mode=ArtList` +
       `&maxrecords=${limit}` +
-      `&timespan=1440` +   // last 24 hours (minutes)
+      `&timespan=1440` +
       `&sort=DateDesc` +
       `&format=json`;
 
@@ -43,24 +82,26 @@ export async function fetchHeadlines(limit = 20): Promise<Headline[]> {
         Accept: 'application/json',
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
       },
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(10000),
     });
 
-    if (!res.ok) return [];
+    if (res.ok) {
+      const data = (await res.json()) as { articles?: GdeltArticle[] };
+      const articles = (data.articles ?? [])
+        .filter(a => a.title)
+        .slice(0, limit)
+        .map(a => ({
+          title:       a.title!.trim(),
+          source:      a.domain ?? 'unknown',
+          publishedAt: a.seendate ?? '',
+          url:         a.url ?? '',
+        }));
+      if (articles.length > 0) return articles;
+    }
+  } catch { /* fall through to Google News */ }
 
-    const data = (await res.json()) as { articles?: GdeltArticle[] };
-    return (data.articles ?? [])
-      .filter(a => a.title)
-      .slice(0, limit)
-      .map(a => ({
-        title:       a.title!.trim(),
-        source:      a.domain ?? 'unknown',
-        publishedAt: a.seendate ?? '',
-        url:         a.url ?? '',
-      }));
-  } catch {
-    return [];
-  }
+  // Fallback: Google News RSS
+  return fetchGoogleNewsRss('prediction markets OR economy OR geopolitics', limit);
 }
 
 /**
@@ -113,27 +154,139 @@ export async function fetchMatchedHeadlines(marketTitle: string): Promise<Headli
   const terms = extractKeyTerms(marketTitle);
   if (terms.length === 0) return [];
 
-  const url =
-    `https://api.gdeltproject.org/api/v2/doc/doc` +
-    `?query=${encodeURIComponent(terms.join(' '))}` +
-    `&mode=artlist&maxrecords=5&format=json&timespan=24H&sourcelang=english`;
+  const query = terms.join(' ');
 
+  // Try GDELT first
   try {
+    const url =
+      `https://api.gdeltproject.org/api/v2/doc/doc` +
+      `?query=${encodeURIComponent(query)} sourcelang:english` +
+      `&mode=artlist&maxrecords=5&format=json&timespan=24H`;
+
     const res = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' },
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(10000),
     });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { articles?: GdeltArticle[] };
-    return (data.articles ?? []).slice(0, 3).map(a => ({
-      title:       (a.title ?? '').trim(),
-      source:      a.domain ?? 'unknown',
-      publishedAt: a.seendate ?? '',
-      url:         a.url ?? '',
-    }));
-  } catch {
-    return [];
+    if (res.ok) {
+      const data = (await res.json()) as { articles?: GdeltArticle[] };
+      const articles = (data.articles ?? []).slice(0, 3).map(a => ({
+        title:       (a.title ?? '').trim(),
+        source:      a.domain ?? 'unknown',
+        publishedAt: a.seendate ?? '',
+        url:         a.url ?? '',
+      }));
+      if (articles.length > 0) return articles;
+    }
+  } catch { /* fall through */ }
+
+  // Fallback: Google News RSS
+  return fetchGoogleNewsRss(query, 3);
+}
+
+// ─── Trending topics extraction ──────────────────────────────────────────
+
+const TRENDING_STOP = new Set([
+  ...STOP_WORDS,
+  'market', 'price', 'could', 'would', 'should', 'says', 'said',
+  'new', 'may', 'march', 'april', 'june', 'january', 'february',
+  'first', 'last', 'next', 'back', 'just', 'also', 'still', 'even',
+  'world', 'news', 'report', 'reuters', 'bbc', 'cnn', 'company',
+  'according', 'amid', 'against', 'between', 'during', 'into',
+  'large', 'largest', 'high', 'low', 'change', 'fall', 'rise',
+  'decrease', 'increase', 'cap', 'make', 'made', 'other', 'every',
+  'take', 'taken', 'get', 'got', 'set', 'see', 'seen', 'two',
+  'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'here', 'there', 'where', 'when', 'what', 'which', 'who', 'how',
+  'about', 'been', 'being', 'these', 'those', 'each', 'some',
+]);
+
+// Merge related terms (e.g. "Iranian" → "Iran")
+const TERM_ALIASES: Record<string, string> = {
+  'Iranian': 'Iran',
+  'Iranians': 'Iran',
+  'Bitcoin': 'BTC',
+  'Bitcoins': 'BTC',
+  'Federal': 'Fed',
+  'Reserve': 'Fed',
+  'Oilers': 'Oilers',
+  'Hurricanes': 'Hurricanes',
+  'Amazon': 'AMZN',
+  'Israeli': 'Israel',
+  'Israelis': 'Israel',
+  'Trump': 'Trump',
+  'Trumps': 'Trump',
+};
+
+export interface TrendingTopic {
+  term: string;
+  count: number;
+  signalCount: number;
+}
+
+/**
+ * Extracts trending topics from headlines + signal titles.
+ * Returns top N entities ranked by combined frequency.
+ */
+export function extractTrending(
+  headlines: Headline[],
+  signalTitles: string[],
+  limit = 8
+): TrendingTopic[] {
+  const counts = new Map<string, { headlines: number; signals: number }>();
+
+  function addTerms(text: string, source: 'headline' | 'signal') {
+    const words = text
+      .replace(/[^\w\s$]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .split(' ')
+      .filter(w => w.length >= 2)
+      .filter(w => !TRENDING_STOP.has(w.toLowerCase()));
+
+    // Extract proper nouns, acronyms, numbers
+    for (const w of words) {
+      const isAcronym = w === w.toUpperCase() && /^[A-Z]{2,}$/.test(w);
+      const isProperNoun = /^[A-Z][a-z]+/.test(w) && w.length >= 3;
+      const isDollarAmt = w.startsWith('$') && w.length >= 2;
+      if (!isAcronym && !isProperNoun && !isDollarAmt) continue;
+
+      const raw = isAcronym ? w : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+      const key = TERM_ALIASES[raw] ?? raw;
+      const entry = counts.get(key) ?? { headlines: 0, signals: 0 };
+      if (source === 'headline') entry.headlines++;
+      else entry.signals++;
+      counts.set(key, entry);
+    }
+
+    // Also extract 2-word proper noun pairs (e.g. "Crude Oil", "Federal Reserve")
+    for (let i = 0; i < words.length - 1; i++) {
+      const a = words[i], b = words[i + 1];
+      if (/^[A-Z][a-z]+/.test(a) && /^[A-Z][a-z]+/.test(b)) {
+        const pair = `${a} ${b}`;
+        if (TRENDING_STOP.has(a.toLowerCase()) || TRENDING_STOP.has(b.toLowerCase())) continue;
+        const entry = counts.get(pair) ?? { headlines: 0, signals: 0 };
+        if (source === 'headline') entry.headlines++;
+        else entry.signals++;
+        counts.set(pair, entry);
+      }
+    }
   }
+
+  for (const h of headlines) addTerms(h.title, 'headline');
+  for (const t of signalTitles) addTerms(t, 'signal');
+
+  // Score: signal mentions worth 3x headline mentions
+  return [...counts.entries()]
+    .map(([term, { headlines: h, signals: s }]) => ({
+      term,
+      count: h + s,
+      signalCount: s,
+      score: h + s * 3,
+    }))
+    .filter(t => t.count >= 2) // must appear at least twice
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ term, count, signalCount }) => ({ term, count, signalCount }));
 }
 
 /**

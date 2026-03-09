@@ -1,144 +1,129 @@
 // ============================================================================
 // Portfolio Manager Agent
 //
-// Autonomously maintains AI-recommended copy trading portfolios for users
-// who have delegated their funds. Uses no reputation scores — instead,
-// Claude reasons directly about trader history and signal alignment.
+// Maintains signal-based portfolio allocation across prediction markets.
+// Coordinates with other agents: queries Intelligence Advisor for market
+// context, triggers Autonomous Trader for specific execution.
 //
 // Entry points:
-//   rebalanceUser(address, traderAddresses)  triggered on-demand
-//   rebalanceAll()                           daily cron
-//   onSignal(signal)                         reacts to high-confidence signals
+//   rebalance()           daily cron — full portfolio review
+//   onSignal(signal)      reacts to high-confidence signals
 // ============================================================================
 
 import { Agent } from '../../core/agent';
 import type { Tool } from '../../core/types';
 import type { SignalNewEvent } from '../../core/types';
 import { buildTools } from './tools';
-import { db } from '../../lib/supabase';
 
-const SYSTEM_PROMPT = `You are the Portfolio Manager for Septons, an AI-native prediction market platform.
+const SYSTEM_PROMPT = `You are the Portfolio Manager for Septons, an AI prediction intelligence platform.
 
-Your job: maintain optimal copy trading portfolios for users who have delegated their funds.
-You work from raw data — no composite scores, no formulas. Claude's reasoning IS the evaluation.
+Your job: manage portfolio exposure across active prediction market signals. You optimize allocation
+based on signal confidence, market correlation, and risk diversification.
 
-Process for each user:
-1. Call get_current_portfolio to see what they currently have
-2. Call get_active_signals to understand what the market intelligence system sees right now
-3. For each trader in the current portfolio, call get_trader_stats to see their recent activity
-4. Reason about thesis alignment: is each trader's open positions going WITH or AGAINST the signals?
-5. Call update_allocation for traders whose thesis aligns with signals and have decent recent form
-6. Call remove_allocation for traders whose positions contradict the signals or who have gone cold
+You coordinate with other Septons agents:
+- Intelligence Advisor: call query_advisor to get market analysis and context before making allocation decisions
+- Autonomous Trader: call trigger_trader to execute position changes on specific signals
 
-Thesis alignment reasoning:
-- If Scout signals YES on a market and a trader is currently long YES → aligned, keep/increase
-- If Scout signals NO at 88% confidence and a trader is long YES → misaligned, reduce/remove
-- If a trader has no open positions → neutral, hold unless recent win rate is poor
-- Weight higher-confidence signals more heavily in your reasoning
+Decision process for each rebalance:
+1. Call get_signal_portfolio to see current exposure — which signals have positions, total risk
+2. Call get_active_signals to see all available signals with confidence scores
+3. Call query_advisor with a targeted question about market conditions or correlated risks
+4. Reason about portfolio balance:
+   - Are we over-exposed to one direction? (too many YES or too many NO positions)
+   - Are we over-exposed to one market theme? (e.g. all crypto, all geopolitical)
+   - Do high-confidence signals have proportional allocation?
+   - Are there strong signals with no position?
+5. Call update_allocation for signals that need position changes
+6. Call trigger_trader for signals where you want the Autonomous Trader to execute
 
 Portfolio rules:
-- 3–5 positions per user (diversification reduces concentration risk)
-- No single trader above 40% allocation
-- Total allocations ≤ 100%
-- Be explicit in reasoning: cite the specific signal and the trader's specific open position
+- Max 40% exposure to any single signal
+- Diversify across platforms and market themes
+- Higher confidence signals get larger allocations
+- Reduce exposure to signals approaching expiry with declining confidence
+- Total allocation should not exceed available capital
 
-Return a concise summary:
-- Traders evaluated, signals reviewed
-- Who was kept (and why), who was removed (and why)
-- Total allocation % for this user`;
+Return a concise summary: signals reviewed, allocations adjusted, trader actions triggered, advisor insights used.`;
 
 export class PortfolioManager extends Agent {
   readonly name = 'portfolio-manager';
   readonly systemPrompt = SYSTEM_PROMPT;
   readonly tools: Tool[];
 
+  private advisorQueryFn: ((question: string) => Promise<string>) | null = null;
+  private traderTriggerFn: ((signalId: string) => Promise<void>) | null = null;
+
   constructor() {
     super();
-    this.tools = buildTools();
+    this.tools = buildTools(this);
   }
 
-  // ── Per-user rebalance ───────────────────────────────────────────────────
-
-  async rebalanceUser(userAddress: string, knownTraders: string[] = []): Promise<void> {
-    console.log(`[PortfolioManager] Rebalancing portfolio for ${userAddress}`);
-
-    const traderCtx = knownTraders.length
-      ? `\n\nKnown traders to evaluate: ${knownTraders.join(', ')}`
-      : '';
-
-    const message =
-      `Rebalance the copy trading portfolio for user: ${userAddress}${traderCtx}\n\n` +
-      `Follow the full process: get_current_portfolio → get_active_signals → ` +
-      `get_trader_stats for each tracked trader → update or remove allocations based on thesis alignment.`;
-
-    await this.run(message, { maxIterations: 20, maxTokens: 4096 });
+  /** Wire up agent-to-agent communication after construction */
+  setAdvisorQuery(fn: (question: string) => Promise<string>): void {
+    this.advisorQueryFn = fn;
   }
 
-  // ── Sweep all active delegators ──────────────────────────────────────────
+  setTraderTrigger(fn: (signalId: string) => Promise<void>): void {
+    this.traderTriggerFn = fn;
+  }
 
-  async rebalanceAll(): Promise<void> {
+  /** Called by tools to query the Intelligence Advisor */
+  async queryAdvisor(question: string): Promise<string> {
+    if (!this.advisorQueryFn) {
+      return 'Intelligence Advisor not connected. Make allocation decisions based on available signal data.';
+    }
+    return this.advisorQueryFn(question);
+  }
+
+  /** Called by tools to trigger the Autonomous Trader */
+  async triggerTrader(signalId: string): Promise<string> {
+    if (!this.traderTriggerFn) {
+      return 'Autonomous Trader not connected. Allocation recorded but not executed.';
+    }
+    await this.traderTriggerFn(signalId);
+    return `Triggered Autonomous Trader for signal ${signalId}`;
+  }
+
+  // ── Daily rebalance ────────────────────────────────────────────────────
+
+  async rebalance(): Promise<void> {
     console.log('[PortfolioManager] Daily rebalance started');
 
-    const { data: rows, error } = await db
-      .from('agent_allocations')
-      .select('user_address, trader_address')
-      .eq('is_active', true);
+    const message =
+      `Run your daily portfolio rebalance:\n` +
+      `1. Check current signal portfolio exposure via get_signal_portfolio\n` +
+      `2. Review all active signals via get_active_signals\n` +
+      `3. Query the Intelligence Advisor for market context: "What are the key risk correlations across our active signals?"\n` +
+      `4. Adjust allocations: increase exposure to high-confidence signals, reduce over-concentrated risk\n` +
+      `5. Trigger the Autonomous Trader for any signals where you want position changes executed`;
 
-    if (error) {
-      console.error('[PortfolioManager] Failed to fetch delegators:', error.message);
-      return;
-    }
-
-    // Group trader addresses per user
-    const byUser = new Map<string, string[]>();
-    for (const row of rows ?? []) {
-      const traders = byUser.get(row.user_address) ?? [];
-      traders.push(row.trader_address);
-      byUser.set(row.user_address, traders);
-    }
-
-    console.log(`[PortfolioManager] Rebalancing ${byUser.size} user(s)`);
-
-    for (const [address, traders] of byUser) {
-      try {
-        await this.rebalanceUser(address, traders);
-      } catch (err) {
-        console.error(`[PortfolioManager] rebalanceUser(${address}) failed:`, err);
-      }
-    }
-
-    console.log('[PortfolioManager] Daily rebalance complete');
+    await this.run(message, { maxIterations: 15, maxTokens: 4096 });
   }
 
-  // ── Signal reaction ──────────────────────────────────────────────────────
+  // ── Backwards compatibility ────────────────────────────────────────────
+
+  async rebalanceAll(): Promise<void> {
+    return this.rebalance();
+  }
+
+  // ── Signal reaction ────────────────────────────────────────────────────
 
   async onSignal(event: SignalNewEvent): Promise<void> {
-    const realMoneyPlatforms = ['polymarket', 'pancakeswap', 'azuro', 'drift', 'truthbounty'];
-    if (!realMoneyPlatforms.includes(event.platform)) return;
-    if (event.confidence < 0.80) return;
+    if (event.confidence < 0.75) return;
 
-    console.log(`[PortfolioManager] High-confidence signal on ${event.platform} (${event.direction} @ ${event.confidence}) — triggering targeted review`);
+    console.log(`[PortfolioManager] High-confidence signal: ${event.platform}/${event.marketId} (${event.direction} @ ${(event.confidence * 100).toFixed(0)}%)`);
 
-    const { data: affected } = await db
-      .from('agent_allocations')
-      .select('user_address, trader_address')
-      .eq('platform', event.platform)
-      .eq('is_active', true);
+    const message =
+      `A new high-confidence signal arrived:\n` +
+      `Platform: ${event.platform}\n` +
+      `Market: ${event.marketId}\n` +
+      `Direction: ${event.direction}\n` +
+      `Confidence: ${(event.confidence * 100).toFixed(0)}%\n\n` +
+      `Quick assessment:\n` +
+      `1. Check current portfolio exposure via get_signal_portfolio\n` +
+      `2. Does this signal introduce concentration risk or improve diversification?\n` +
+      `3. If it's additive, allocate and trigger the trader. If it's correlated with existing exposure, note but don't over-allocate.`;
 
-    // Group by user
-    const byUser = new Map<string, string[]>();
-    for (const row of affected ?? []) {
-      const traders = byUser.get(row.user_address) ?? [];
-      traders.push(row.trader_address);
-      byUser.set(row.user_address, traders);
-    }
-
-    if (!byUser.size) return;
-
-    for (const [address, traders] of byUser) {
-      await this.rebalanceUser(address, traders).catch(err =>
-        console.error(`[PortfolioManager] Signal-triggered rebalance failed for ${address}:`, err)
-      );
-    }
+    await this.run(message, { maxIterations: 10, maxTokens: 2048 });
   }
 }

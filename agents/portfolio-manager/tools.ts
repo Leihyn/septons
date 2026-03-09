@@ -1,19 +1,21 @@
 // ============================================================================
 // Portfolio Manager — Tool Definitions
 //
-// Five tools. No scores. Claude reasons about thesis alignment directly.
+// Six tools for signal portfolio management with agent-to-agent coordination.
 //
 //   get_active_signals       Current Market Scout signals
-//   get_trader_stats         Raw win/loss/position history for a trader wallet
-//   get_current_portfolio    User's current AI-managed allocations
-//   update_allocation        Write/update a recommended allocation
-//   remove_allocation        Mark an allocation inactive (drop a trader)
+//   get_signal_portfolio     Current exposure across signals
+//   update_allocation        Adjust allocation for a signal
+//   query_advisor            Ask Intelligence Advisor a question
+//   trigger_trader           Tell Autonomous Trader to act on a signal
+//   get_portfolio_summary    Aggregate stats for the portfolio
 // ============================================================================
 
 import type { Tool } from '../../core/types';
+import type { PortfolioManager } from './index';
 import { db } from '../../lib/supabase';
 
-export function buildTools(): Tool[] {
+export function buildTools(pm: PortfolioManager): Tool[] {
   return [
 
     // ── get_active_signals ────────────────────────────────────────────────────
@@ -21,16 +23,11 @@ export function buildTools(): Tool[] {
       definition: {
         name: 'get_active_signals',
         description:
-          'Returns active Market Scout signals. Use this to understand what the AI ' +
-          'currently sees in the market — direction, confidence, and reasoning per signal. ' +
-          'Cross-reference these against traders\' open positions to assess thesis alignment.',
+          'Returns active Market Scout signals with confidence, direction, platform, and pricing. ' +
+          'Use this to identify which signals deserve portfolio allocation.',
         input_schema: {
           type: 'object' as const,
           properties: {
-            platform: {
-              type: 'string',
-              description: 'Filter by platform (e.g. polymarket, manifold). Omit for all platforms.',
-            },
             limit: {
               type: 'number',
               description: 'Max signals to return (default 20).',
@@ -41,23 +38,19 @@ export function buildTools(): Tool[] {
       },
 
       async execute(input) {
-        const limit    = Math.min(50, Number(input.limit ?? 20));
-        const platform = input.platform as string | undefined;
+        const limit = Math.min(50, Number(input.limit ?? 20));
 
-        let query = db
+        const { data, error } = await db
           .from('agent_signals')
-          .select('id, platform, market_id, market_title, direction, confidence, reasoning, expires_at, created_at')
+          .select('id, platform, market_id, market_title, direction, confidence, reasoning, current_price, target_price, expires_at, onchain_tx_hash, created_at')
           .eq('status', 'active')
           .order('confidence', { ascending: false })
           .limit(limit);
 
-        if (platform) query = query.eq('platform', platform);
-
-        const { data, error } = await query;
         if (error) throw new Error(`get_active_signals: ${error.message}`);
 
         const signals = data ?? [];
-        console.log(`[PortfolioManager] get_active_signals → ${signals.length} signals`);
+        console.log(`[PortfolioManager] get_active_signals -> ${signals.length} signals`);
 
         return {
           count: signals.length,
@@ -68,66 +61,70 @@ export function buildTools(): Tool[] {
             market_title: s.market_title,
             direction:    s.direction,
             confidence:   s.confidence,
-            reasoning:    s.reasoning,
+            price_edge:   s.current_price && s.target_price
+              ? `${(s.current_price * 100).toFixed(0)}c -> ${(s.target_price * 100).toFixed(0)}c`
+              : null,
+            on_chain:     !!s.onchain_tx_hash,
             expires_at:   s.expires_at,
           })),
         };
       },
     },
 
-    // ── get_trader_stats ──────────────────────────────────────────────────────
+    // ── get_signal_portfolio ──────────────────────────────────────────────────
     {
       definition: {
-        name: 'get_trader_stats',
+        name: 'get_signal_portfolio',
         description:
-          'Returns raw position history for a trader wallet: wins, losses, open positions, ' +
-          'total PnL, and which markets they are currently in. ' +
-          'Use this to assess a trader\'s recent form and whether their current bets ' +
-          'align with or contradict active Market Scout signals.',
+          'Returns current portfolio exposure: open positions across signals, total allocation, ' +
+          'direction balance (long vs short), and platform concentration.',
         input_schema: {
           type: 'object' as const,
-          properties: {
-            trader_address: {
-              type: 'string',
-              description: 'Trader wallet address.',
-            },
-          },
-          required: ['trader_address'],
+          properties: {},
+          required: [],
         },
       },
 
-      async execute(input) {
-        const trader = (input.trader_address as string).toLowerCase();
-
-        const { data, error } = await db
+      async execute() {
+        const { data: positions, error } = await db
           .from('agent_positions')
-          .select('id, platform, market_id, market_title, direction, amount, currency, status, pnl, created_at, resolved_at')
-          .eq('agent_wallet', trader)
-          .order('created_at', { ascending: false })
-          .limit(50);
+          .select('id, platform, market_id, market_title, direction, amount, currency, status, pnl, created_at')
+          .eq('status', 'open')
+          .order('created_at', { ascending: false });
 
-        if (error) throw new Error(`get_trader_stats: ${error.message}`);
+        if (error) throw new Error(`get_signal_portfolio: ${error.message}`);
 
-        const positions = data ?? [];
-        const won   = positions.filter(p => p.status === 'won').length;
-        const lost  = positions.filter(p => p.status === 'lost').length;
-        const open  = positions.filter(p => p.status === 'open');
-        const total = won + lost;
-        const total_pnl = positions.reduce((s, p) => s + (p.pnl ?? 0), 0);
+        const pos = positions ?? [];
 
-        console.log(`[PortfolioManager] get_trader_stats → ${trader} (${won}W/${lost}L, ${open.length} open)`);
+        // Compute exposure metrics
+        const totalExposure = pos.reduce((s, p) => s + (p.amount ?? 0), 0);
+        const byDirection: Record<string, number> = {};
+        const byPlatform: Record<string, number> = {};
+
+        for (const p of pos) {
+          const dir = (p.direction ?? 'unknown').toUpperCase();
+          byDirection[dir] = (byDirection[dir] ?? 0) + (p.amount ?? 0);
+          byPlatform[p.platform] = (byPlatform[p.platform] ?? 0) + (p.amount ?? 0);
+        }
+
+        // Also get resolved positions for recent performance
+        const { data: resolved } = await db
+          .from('agent_positions')
+          .select('pnl, status')
+          .in('status', ['won', 'lost', 'claimed'])
+          .order('resolved_at', { ascending: false })
+          .limit(20);
+
+        const recentPnl = (resolved ?? []).reduce((s, p) => s + (p.pnl ?? 0), 0);
+        const wins = (resolved ?? []).filter(p => p.status === 'won' || p.status === 'claimed').length;
+        const losses = (resolved ?? []).filter(p => p.status === 'lost').length;
 
         return {
-          trader_address: trader,
-          summary: {
-            total_resolved: total,
-            won,
-            lost,
-            win_rate: total > 0 ? parseFloat((won / total * 100).toFixed(1)) + '%' : 'n/a',
-            total_pnl: parseFloat(total_pnl.toFixed(4)),
-            open_positions: open.length,
-          },
-          open_positions: open.map(p => ({
+          open_positions: pos.length,
+          total_exposure: totalExposure,
+          direction_balance: byDirection,
+          platform_concentration: byPlatform,
+          positions: pos.map(p => ({
             market_id:    p.market_id,
             market_title: p.market_title,
             platform:     p.platform,
@@ -135,127 +132,72 @@ export function buildTools(): Tool[] {
             amount:       p.amount,
             currency:     p.currency,
           })),
-          recent_resolved: positions
-            .filter(p => p.status !== 'open')
-            .slice(0, 10)
-            .map(p => ({
-              market_title: p.market_title,
-              platform:     p.platform,
-              direction:    p.direction,
-              status:       p.status,
-              pnl:          p.pnl,
-            })),
-        };
-      },
-    },
-
-    // ── get_current_portfolio ─────────────────────────────────────────────────
-    {
-      definition: {
-        name: 'get_current_portfolio',
-        description:
-          'Returns the current AI-managed allocation recommendations for a user. ' +
-          'Shows which traders are recommended and at what allocation %.',
-        input_schema: {
-          type: 'object' as const,
-          properties: {
-            user_address: {
-              type: 'string',
-              description: "The delegating user's wallet address.",
-            },
+          recent_performance: {
+            resolved: wins + losses,
+            wins,
+            losses,
+            win_rate: (wins + losses) > 0 ? `${Math.round(wins / (wins + losses) * 100)}%` : 'n/a',
+            total_pnl: parseFloat(recentPnl.toFixed(2)),
           },
-          required: ['user_address'],
-        },
-      },
-
-      async execute(input) {
-        const user_address = (input.user_address as string).toLowerCase();
-
-        const { data, error } = await db
-          .from('agent_allocations')
-          .select('trader_address, allocation_pct, platform, reasoning, updated_at')
-          .eq('user_address', user_address)
-          .eq('is_active', true)
-          .order('allocation_pct', { ascending: false });
-
-        if (error) throw new Error(`get_current_portfolio: ${error.message}`);
-
-        const allocations = data ?? [];
-        const total_pct   = allocations.reduce((s, a) => s + a.allocation_pct, 0);
-
-        return {
-          user_address,
-          positions:           allocations.length,
-          total_allocated_pct: total_pct,
-          allocations: allocations.map(a => ({
-            trader:         a.trader_address,
-            allocation_pct: a.allocation_pct,
-            platform:       a.platform,
-            reasoning:      a.reasoning,
-            updated_at:     a.updated_at,
-          })),
         };
       },
     },
 
-    // ── update_allocation ─────────────────────────────────────────────────────
+    // ── update_allocation ────────────────────────────────────────────────────
     {
       definition: {
         name: 'update_allocation',
         description:
-          'Creates or updates an AI-recommended allocation for a user-trader pair. ' +
-          'allocation_pct is a percentage (e.g. 25 = 25%). ' +
-          'reasoning should explain why this trader is worth copying right now, ' +
-          'referencing their recent positions and how they align with active signals.',
+          'Records a portfolio allocation decision for a signal. ' +
+          'Tracks how much of the portfolio should be exposed to this signal and why. ' +
+          'Use reasoning to explain the thesis — reference signal confidence and portfolio balance.',
         input_schema: {
           type: 'object' as const,
           properties: {
-            user_address: {
+            signal_id: {
               type: 'string',
-              description: "Delegating user's wallet address.",
-            },
-            trader_address: {
-              type: 'string',
-              description: 'Trader to follow.',
+              description: 'The signal ID to allocate to.',
             },
             allocation_pct: {
               type: 'number',
-              description: 'Percentage of delegated funds to allocate (1–40).',
-            },
-            platform: {
-              type: 'string',
-              description: 'Target platform (optional, null = all).',
+              description: 'Target allocation percentage (1-40). 0 to close.',
             },
             reasoning: {
               type: 'string',
-              description: 'Why this allocation was chosen — reference signal alignment and recent form.',
+              description: 'Why this allocation — reference confidence, diversification, or advisor insight.',
             },
           },
-          required: ['user_address', 'trader_address', 'allocation_pct', 'reasoning'],
+          required: ['signal_id', 'allocation_pct', 'reasoning'],
         },
       },
 
       async execute(input) {
-        const {
-          user_address, trader_address, allocation_pct, platform, reasoning,
-        } = input as {
-          user_address: string; trader_address: string; allocation_pct: number;
-          platform?: string; reasoning: string;
+        const { signal_id, allocation_pct, reasoning } = input as {
+          signal_id: string; allocation_pct: number; reasoning: string;
         };
 
-        if (allocation_pct < 1 || allocation_pct > 40) {
-          return { error: 'allocation_pct must be between 1 and 40' };
+        if (allocation_pct < 0 || allocation_pct > 40) {
+          return { error: 'allocation_pct must be between 0 and 40' };
         }
+
+        // Get signal details for the allocation record
+        const { data: signal } = await db
+          .from('agent_signals')
+          .select('platform, market_id, market_title, direction, confidence')
+          .eq('id', signal_id)
+          .single();
+
+        if (!signal) return { error: `Signal ${signal_id} not found` };
 
         const { error } = await db
           .from('agent_allocations')
           .upsert({
-            user_address:   user_address.toLowerCase(),
-            trader_address: trader_address.toLowerCase(),
+            user_address:   'portfolio-manager',
+            trader_address: signal_id,
             allocation_pct,
-            platform:       platform ?? null,
-            reasoning:      reasoning ?? null,
-            is_active:      true,
+            platform:       signal.platform,
+            reasoning,
+            is_active:      allocation_pct > 0,
             updated_at:     new Date().toISOString(),
           }, {
             onConflict: 'user_address,trader_address',
@@ -263,53 +205,121 @@ export function buildTools(): Tool[] {
 
         if (error) throw new Error(`update_allocation: ${error.message}`);
 
-        console.log(`[PortfolioManager] Allocated ${allocation_pct}% → ${trader_address} for ${user_address}`);
-        return { updated: true, user_address, trader_address, allocation_pct };
+        console.log(`[PortfolioManager] ${allocation_pct > 0 ? 'Allocated' : 'Closed'} ${allocation_pct}% -> ${signal.market_title} (${signal.direction})`);
+        return {
+          updated: true,
+          signal_id,
+          market: signal.market_title,
+          direction: signal.direction,
+          allocation_pct,
+        };
       },
     },
 
-    // ── remove_allocation ─────────────────────────────────────────────────────
+    // ── query_advisor ────────────────────────────────────────────────────────
     {
       definition: {
-        name: 'remove_allocation',
+        name: 'query_advisor',
         description:
-          'Marks a trader allocation as inactive. Use when a trader\'s current positions ' +
-          'contradict active signals (thesis misalignment) or their recent form has deteriorated.',
+          'Asks the Intelligence Advisor a question about market conditions, signal correlations, ' +
+          'or risk assessment. The Advisor has access to all signals and market data. ' +
+          'Use this before making allocation decisions for better context.',
         input_schema: {
           type: 'object' as const,
           properties: {
-            user_address: {
+            question: {
               type: 'string',
-              description: "Delegating user's wallet address.",
-            },
-            trader_address: {
-              type: 'string',
-              description: 'Trader to remove.',
-            },
-            reason: {
-              type: 'string',
-              description: 'Why this trader is being removed — be specific about what changed.',
+              description: 'Question for the Intelligence Advisor.',
             },
           },
-          required: ['user_address', 'trader_address', 'reason'],
+          required: ['question'],
         },
       },
 
       async execute(input) {
-        const { user_address, trader_address, reason } = input as {
-          user_address: string; trader_address: string; reason: string;
-        };
+        const question = input.question as string;
+        console.log(`[PortfolioManager] Querying advisor: "${question.slice(0, 80)}..."`);
 
-        const { error } = await db
+        const answer = await pm.queryAdvisor(question);
+        return { question, answer };
+      },
+    },
+
+    // ── trigger_trader ───────────────────────────────────────────────────────
+    {
+      definition: {
+        name: 'trigger_trader',
+        description:
+          'Triggers the Autonomous Trader to evaluate and potentially execute a position ' +
+          'on a specific signal. The Trader will run its own risk checks and decide ' +
+          'whether to act. Use this after making an allocation decision to execute it.',
+        input_schema: {
+          type: 'object' as const,
+          properties: {
+            signal_id: {
+              type: 'string',
+              description: 'Signal ID to send to the Autonomous Trader.',
+            },
+            action: {
+              type: 'string',
+              enum: ['open', 'increase', 'reduce', 'close'],
+              description: 'Suggested action for the Trader.',
+            },
+          },
+          required: ['signal_id', 'action'],
+        },
+      },
+
+      async execute(input) {
+        const { signal_id, action } = input as { signal_id: string; action: string };
+        console.log(`[PortfolioManager] Triggering trader: ${action} on signal ${signal_id}`);
+
+        const result = await pm.triggerTrader(signal_id);
+        return { triggered: true, signal_id, action, result };
+      },
+    },
+
+    // ── get_portfolio_summary ────────────────────────────────────────────────
+    {
+      definition: {
+        name: 'get_portfolio_summary',
+        description:
+          'Returns aggregate portfolio stats: total signals tracked, active allocations, ' +
+          'direction distribution, and recent performance. Quick overview before detailed analysis.',
+        input_schema: {
+          type: 'object' as const,
+          properties: {},
+          required: [],
+        },
+      },
+
+      async execute() {
+        const { count: activeSignals } = await db
+          .from('agent_signals')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'active');
+
+        const { data: allocations } = await db
           .from('agent_allocations')
-          .update({ is_active: false, updated_at: new Date().toISOString() })
-          .eq('user_address', user_address.toLowerCase())
-          .eq('trader_address', trader_address.toLowerCase());
+          .select('allocation_pct, platform, reasoning')
+          .eq('user_address', 'portfolio-manager')
+          .eq('is_active', true);
 
-        if (error) throw new Error(`remove_allocation: ${error.message}`);
+        const totalAlloc = (allocations ?? []).reduce((s, a) => s + a.allocation_pct, 0);
 
-        console.log(`[PortfolioManager] Removed ${trader_address} from ${user_address}: ${reason}`);
-        return { removed: true, trader_address, reason };
+        const { count: openPositions } = await db
+          .from('agent_positions')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'open');
+
+        return {
+          active_signals: activeSignals ?? 0,
+          active_allocations: (allocations ?? []).length,
+          total_allocated_pct: totalAlloc,
+          unallocated_pct: Math.max(0, 100 - totalAlloc),
+          open_positions: openPositions ?? 0,
+          platforms: [...new Set((allocations ?? []).map(a => a.platform))],
+        };
       },
     },
   ];

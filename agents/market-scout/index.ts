@@ -15,7 +15,7 @@
 
 import { Agent } from '../../core/agent';
 import type { Tool } from '../../core/types';
-import { buildTools } from './tools';
+import { buildTools, buildLlmTools } from './tools';
 import { fetchMarkets, SUPPORTED_PLATFORMS } from './fetchers';
 import { scoreAndFilter } from './scorer';
 import { fetchHeadlines, formatHeadlines } from '../../lib/news';
@@ -67,7 +67,8 @@ export class MarketScout extends Agent {
 
   constructor() {
     super();
-    this.tools = buildTools();
+    // Only pass store_signal to the LLM — fetch/score happen in tick() code
+    this.tools = buildLlmTools();
   }
 
   /**
@@ -80,11 +81,13 @@ export class MarketScout extends Agent {
     console.log('[MarketScout] Tick started');
 
     // ── Fetch news context + markets in parallel ───────────────────────────
+    const candidateLimit = parseInt(process.env.SCOUT_CANDIDATE_LIMIT ?? '20');
+    const headlineLimit = parseInt(process.env.SCOUT_HEADLINE_LIMIT ?? '20');
     const [allMarkets, headlines] = await Promise.all([
       fetchMarkets(SUPPORTED_PLATFORMS, 50),
-      fetchHeadlines(20),
+      fetchHeadlines(headlineLimit),
     ]);
-    const candidates = scoreAndFilter(allMarkets).slice(0, 20);
+    const candidates = scoreAndFilter(allMarkets).slice(0, candidateLimit);
 
     console.log(`[MarketScout] ${allMarkets.length} markets fetched → ${candidates.length} actionable candidates | ${headlines.length} headlines loaded`);
 

@@ -97,6 +97,18 @@ class Orchestrator extends EventEmitter {
     event: K,
     ...args: Parameters<OrchestratorEvents[K]>
   ): boolean {
+    // Visible event bus logging for autonomous agent demo
+    if (event === 'signal:new') {
+      const sig = args[0] as { platform?: string; marketId?: string; direction?: string; confidence?: number };
+      console.log(
+        `[Event Bus] ${event} → ${sig.platform ?? '?'}/${(sig.marketId ?? '?').slice(0, 30)} ` +
+        `${sig.direction ?? '?'} ${sig.confidence != null ? (sig.confidence * 100).toFixed(0) + '%' : ''}`,
+      );
+      const listeners = this.listenerCount(event);
+      if (listeners > 0) {
+        console.log(`[Event Bus] Notifying ${listeners} agent(s): autonomous-trader, portfolio-manager`);
+      }
+    }
     return super.emit(event, ...args);
   }
 

@@ -21,6 +21,7 @@ contract SignalRegistry {
     }
 
     address public immutable backend;
+    address public accuracyLedger; // set once after deploy via setAccuracyLedger()
     mapping(bytes32 => SignalData) private _signals;
     bytes32[] private _signalIds;
 
@@ -35,11 +36,17 @@ contract SignalRegistry {
 
     event SignalResolved(bytes32 indexed signalId, bool correct);
 
-    error NotBackend();
+    error NotAuthorized();
     error AlreadyResolved(bytes32 signalId);
+    error LedgerAlreadySet();
 
     modifier onlyBackend() {
-        if (msg.sender != backend) revert NotBackend();
+        if (msg.sender != backend) revert NotAuthorized();
+        _;
+    }
+
+    modifier onlyAuthorized() {
+        if (msg.sender != backend && msg.sender != accuracyLedger) revert NotAuthorized();
         _;
     }
 
@@ -80,10 +87,19 @@ contract SignalRegistry {
     }
 
     /**
-     * @notice Mark a signal resolved. Called by AccuracyLedger after DON callback.
-     *         Only the backend may call this; the AccuracyLedger is deployed by the same operator.
+     * @notice One-time setter: wire the AccuracyLedger so it can call markResolved().
+     *         Must be called after both contracts are deployed (chicken-and-egg).
      */
-    function markResolved(bytes32 signalId, bool correct) external onlyBackend {
+    function setAccuracyLedger(address _ledger) external onlyBackend {
+        if (accuracyLedger != address(0)) revert LedgerAlreadySet();
+        accuracyLedger = _ledger;
+    }
+
+    /**
+     * @notice Mark a signal resolved. Called by AccuracyLedger after DON callback,
+     *         or by the backend directly.
+     */
+    function markResolved(bytes32 signalId, bool correct) external onlyAuthorized {
         SignalData storage sig = _signals[signalId];
         if (sig.resolved) revert AlreadyResolved(signalId);
         sig.resolved = true;

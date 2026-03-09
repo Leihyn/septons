@@ -15,6 +15,13 @@ import { orchestrator } from '../../core/orchestrator';
 import { fetchMatchedHeadlines } from '../../lib/news';
 import { commitSignalOnchain } from './onchain';
 
+// Only store_signal — the LLM doesn't need fetch_markets or score_market
+// since tick() pre-fetches and pre-scores before calling the LLM.
+export function buildLlmTools(): Tool[] {
+  const all = buildTools();
+  return all.filter(t => t.definition.name === 'store_signal');
+}
+
 export function buildTools(): Tool[] {
   return [
 

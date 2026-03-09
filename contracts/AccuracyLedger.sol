@@ -4,6 +4,10 @@ pragma solidity ^0.8.20;
 import {FunctionsClient} from "@chainlink/contracts/src/v0.8/functions/v1_0_0/FunctionsClient.sol";
 import {FunctionsRequest} from "@chainlink/contracts/src/v0.8/functions/v1_0_0/libraries/FunctionsRequest.sol";
 
+interface ISignalRegistry {
+    function markResolved(bytes32 signalId, bool correct) external;
+}
+
 /**
  * @title AccuracyLedger
  * @notice Trustless accuracy oracle for prediction market signals.
@@ -21,6 +25,7 @@ contract AccuracyLedger is FunctionsClient {
     // ─── State ────────────────────────────────────────────────────────────────
 
     address public immutable signalAutomation;
+    ISignalRegistry public immutable signalRegistry;
 
     uint256 public totalSignals;
     uint256 public correctSignals;
@@ -45,17 +50,20 @@ contract AccuracyLedger is FunctionsClient {
     // ─── Constructor ─────────────────────────────────────────────────────────
 
     /**
-     * @param functionsRouter  Chainlink FunctionsRouter on this chain
+     * @param functionsRouter    Chainlink FunctionsRouter on this chain
      * @param _signalAutomation  SignalAutomation contract — the only address that may
      *                            call requestResolution()
-     * @param _resolveSource   JavaScript source for the Functions script
+     * @param _signalRegistry    SignalRegistry — closed loop: fulfillRequest() calls markResolved()
+     * @param _resolveSource     JavaScript source for the Functions script
      */
     constructor(
         address functionsRouter,
         address _signalAutomation,
+        address _signalRegistry,
         string memory _resolveSource
     ) FunctionsClient(functionsRouter) {
         signalAutomation = _signalAutomation;
+        signalRegistry   = ISignalRegistry(_signalRegistry);
         resolveSource    = _resolveSource;
     }
 
@@ -126,10 +134,15 @@ contract AccuracyLedger is FunctionsClient {
             return;
         }
 
-        if (result == 1) correctSignals++;
+        bool correct = result == 1;
+        if (correct) correctSignals++;
         totalSignals++;
 
-        emit OutcomeRecorded(signalId, result == 1, totalSignals, correctSignals);
+        // Close the loop: mark signal resolved in SignalRegistry.
+        // try/catch so a revert in markResolved doesn't break accuracy recording.
+        try signalRegistry.markResolved(signalId, correct) {} catch {}
+
+        emit OutcomeRecorded(signalId, correct, totalSignals, correctSignals);
     }
 
     // ─── View ─────────────────────────────────────────────────────────────────
